@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from novelforge.domain import ChapterContract
+from novelforge.domain import ChapterContract, ConstraintCheck
 from novelforge.llm.base import LLMClient
 from novelforge.validation.contract import ChapterContractValidator
 
@@ -62,6 +62,23 @@ def test_semantic_override_requires_cited_evidence() -> None:
 
     assert check.passed is False
     assert str(check.status) == "review_required"
+
+
+def test_unified_override_evidence_must_retain_contract_anchors() -> None:
+    validator = ChapterContractValidator()
+    check = ConstraintCheck(
+        constraint_type="must_happen",
+        requirement="林砚亲手把原始证词递交给监察登记窗口",
+        passed=False,
+        status="failed",
+        rule_passed=False,
+    )
+
+    assert validator.semantic_evidence_supports_override(check, "证词滑进窗口。") is False
+    assert validator.semantic_evidence_supports_override(
+        check,
+        "林砚亲手把原始证词递交给监察登记窗口。",
+    ) is True
 
 
 def test_forbidden_future_threat_is_not_mistaken_for_the_forbidden_event() -> None:

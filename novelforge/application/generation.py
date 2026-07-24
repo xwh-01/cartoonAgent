@@ -72,6 +72,7 @@ class GenerationOutcome:
     accepted: bool
     assessments: tuple[ChapterAssessment, ...] = ()
     candidate_selections: tuple[SceneCandidateSelection, ...] = ()
+    applied_patches: tuple[ScenePatch, ...] = ()
     budget: GenerationBudgetReport | None = None
 
     @property
@@ -102,6 +103,7 @@ class GenerationOutcome:
                 for item in self.assessments
             ],
             candidate_selections=list(self.candidate_selections),
+            scene_patches=list(self.applied_patches),
             budget=self.budget,
         )
 
@@ -570,8 +572,8 @@ class CandidateEvaluator:
             return fast_validate(content, contract)
         return self.contracts.validate(content, contract)
 
-    @staticmethod
     def _apply_contract_evidence(
+        self,
         checks: list[ConstraintCheck],
         plan: ContractExecutionPlan,
         evidence_items: tuple[ContractReviewEvidence, ...],
@@ -589,6 +591,19 @@ class CandidateEvaluator:
                 continue
             check = by_requirement.get((obligation.constraint_type, obligation.requirement))
             if check is None:
+                continue
+            if (
+                evidence.passed
+                and check.rule_passed is False
+                and callable(
+                    supports_override := getattr(
+                        self.contracts,
+                        "semantic_evidence_supports_override",
+                        None,
+                    )
+                )
+                and not supports_override(check, evidence.evidence)
+            ):
                 continue
             if (
                 check.constraint_type
@@ -787,6 +802,7 @@ class ChapterGenerationPipeline:
         working_candidate = candidate.model_copy(deep=True)
         assessments: list[ChapterAssessment] = []
         selections: list[SceneCandidateSelection] = []
+        applied_patches: list[ScenePatch] = []
         incremental_prior: ChapterAssessment | None = None
         incremental_changed: tuple[int, ...] = ()
         search_attempted = False
@@ -829,6 +845,13 @@ class ChapterGenerationPipeline:
                         )
                         selections.extend(new_selections)
                         if searched is not None and changed:
+                            applied_patches.extend(
+                                self._patches_between(
+                                    working_candidate,
+                                    searched,
+                                    "quality_search_selection",
+                                )
+                            )
                             working_candidate = searched
                             local = self.evaluator.evaluate_local_patch(
                                 source,
@@ -847,6 +870,7 @@ class ChapterGenerationPipeline:
                                     True,
                                     tuple(assessments),
                                     tuple(selections),
+                                    tuple(applied_patches),
                                 )
                             assessment = local
                         else:
@@ -855,6 +879,7 @@ class ChapterGenerationPipeline:
                                 True,
                                 tuple(assessments),
                                 tuple(selections),
+                                tuple(applied_patches),
                             )
                     else:
                         return GenerationOutcome(
@@ -862,11 +887,19 @@ class ChapterGenerationPipeline:
                             True,
                             tuple(assessments),
                             tuple(selections),
+                            tuple(applied_patches),
                         )
                 if assessment.decision is GenerationDecision.REJECT:
                     break
                 targeted = self._targeted_contract_repair(source, working_candidate, assessment)
                 if targeted is not None:
+                    applied_patches.extend(
+                        self._patches_between(
+                            working_candidate,
+                            targeted,
+                            "contract_evidence_repair",
+                        )
+                    )
                     incremental_changed = self._changed_scene_indexes(working_candidate, targeted)
                     working_candidate = targeted
                     incremental_prior = assessment
@@ -883,13 +916,31 @@ class ChapterGenerationPipeline:
                         reasons=(*assessment.reasons, "repair:empty_or_unchanged"),
                     )
                     break
+                applied_patches.extend(
+                    self._patches_between(
+                        working_candidate,
+                        revised,
+                        "quality_issue_repair",
+                    )
+                )
                 working_candidate = revised
                 incremental_prior = assessment if changed else None
                 incremental_changed = changed
         except GenerationBudgetExceeded:
-            return self._budget_rejected(working_candidate, tuple(assessments), tuple(selections))
+            return self._budget_rejected(
+                working_candidate,
+                tuple(assessments),
+                tuple(selections),
+                tuple(applied_patches),
+            )
 
-        return GenerationOutcome(working_candidate, False, tuple(assessments), tuple(selections))
+        return GenerationOutcome(
+            working_candidate,
+            False,
+            tuple(assessments),
+            tuple(selections),
+            tuple(applied_patches),
+        )
 
     def _targeted_contract_repair(
         self,
@@ -1101,19 +1152,30 @@ class ChapterGenerationPipeline:
         """Rank only scenes whose contract density or cited issue makes them risky."""
         scores: dict[int, int] = {}
         ordered = sorted(candidate.beats, key=lambda item: item.scene_index)
+        has_cited_risk = False
         for scene in ordered:
             score = 0
-            for obligation in scene.contract_obligations:
-                mode = str(obligation.get("mode", ""))
-                score += 3 if mode in {"must_end_with", "must_show_source"} else 1
-            if scene is ordered[-1]:
-                score += 3
             for issue in assessment.quality.issues:
                 if issue.evidence and issue.evidence in scene.content:
+                    has_cited_risk = True
                     score += 4 if str(issue.severity) in {"high", "critical"} else 2
+            for issue in assessment.continuity.issues:
+                if issue.evidence and issue.evidence in scene.content:
+                    has_cited_risk = True
+                    score += 4 if str(issue.severity) in {"high", "critical"} else 2
+            if score:
+                for obligation in scene.contract_obligations:
+                    mode = str(obligation.get("mode", ""))
+                    score += 2 if mode in {"must_end_with", "must_show_source"} else 1
             scores[scene.scene_index] = score
+        if not has_cited_risk:
+            return ()
         ranked = sorted(scores, key=lambda index: (-scores[index], index))
-        return tuple(ranked[: self.evaluator.policy.quality_search_max_scenes])
+        return tuple(
+            index
+            for index in ranked[: self.evaluator.policy.quality_search_max_scenes]
+            if scores[index] > 0
+        )
 
     @staticmethod
     def _candidate_id(content: str) -> str:
@@ -1132,6 +1194,32 @@ class ChapterGenerationPipeline:
         return tuple(sorted(changed))
 
     @staticmethod
+    def _patches_between(
+        before: Chapter,
+        after: Chapter,
+        reason: str,
+    ) -> list[ScenePatch]:
+        """Materialize the exact scene mutation evidence retained in reports."""
+        original = {item.scene_index: item for item in before.beats}
+        patches: list[ScenePatch] = []
+        for scene in sorted(after.beats, key=lambda item: item.scene_index):
+            source = original.get(scene.scene_index)
+            if source is None or (
+                source.content == scene.content and source.end_state == scene.end_state
+            ):
+                continue
+            patches.append(
+                ScenePatch(
+                    scene_index=scene.scene_index,
+                    content=scene.content,
+                    ending_state=scene.end_state,
+                    reason=reason,
+                    source_content_digest=content_digest(source.content),
+                )
+            )
+        return patches
+
+    @staticmethod
     def _budget_report(budget: GenerationBudget) -> GenerationBudgetReport:
         return GenerationBudgetReport(
             max_calls=budget.max_calls,
@@ -1148,6 +1236,7 @@ class ChapterGenerationPipeline:
         candidate: Chapter,
         assessments: tuple[ChapterAssessment, ...],
         selections: tuple[SceneCandidateSelection, ...] = (),
+        applied_patches: tuple[ScenePatch, ...] = (),
     ) -> GenerationOutcome:
         if assessments:
             final = replace(
@@ -1155,7 +1244,13 @@ class ChapterGenerationPipeline:
                 decision=GenerationDecision.REJECT,
                 reasons=(*assessments[-1].reasons, "budget:exhausted"),
             )
-            return GenerationOutcome(candidate, False, (*assessments[:-1], final), selections)
+            return GenerationOutcome(
+                candidate,
+                False,
+                (*assessments[:-1], final),
+                selections,
+                applied_patches,
+            )
         assessment = ChapterAssessment(
             attempt=1,
             contract_checks=(),
@@ -1173,7 +1268,13 @@ class ChapterGenerationPipeline:
             reasons=("budget:exhausted",),
             review_mode="budget_guard",
         )
-        return GenerationOutcome(candidate, False, (assessment,), selections)
+        return GenerationOutcome(
+            candidate,
+            False,
+            (assessment,),
+            selections,
+            applied_patches,
+        )
 
 
 __all__ = [

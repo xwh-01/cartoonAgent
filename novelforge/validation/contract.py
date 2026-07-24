@@ -216,7 +216,11 @@ class ChapterContractValidator:
             )
 
         for requirement in self._unique(contract.must_happen):
-            matched, evidence, paragraph = self._matches(content, requirement)
+            matched, evidence, paragraph = self._matches(
+                content,
+                requirement,
+                minimum_coverage=0.7,
+            )
             self._append_check(
                 checks,
                 seen,
@@ -313,7 +317,11 @@ class ChapterContractValidator:
         if ending_hook:
             paragraphs = self._paragraphs(content)
             ending = "\n\n".join(paragraphs[max(0, int(len(paragraphs) * 0.7)) :])
-            matched, evidence, local_range = self._matches(ending, ending_hook)
+            matched, evidence, local_range = self._matches(
+                ending,
+                ending_hook,
+                minimum_coverage=0.7,
+            )
             if local_range and paragraphs:
                 local_number = int(re.search(r"\d+", local_range).group())
                 offset = max(0, int(len(paragraphs) * 0.7))
@@ -342,6 +350,27 @@ class ChapterContractValidator:
                 "需要语义判断正文是否明显违反文风要求，并提供具体证据。",
             )
         return checks
+
+    def semantic_evidence_supports_override(
+        self,
+        check: ConstraintCheck,
+        evidence: str,
+    ) -> bool:
+        """Require strong textual anchors before semantics can erase a rule miss.
+
+        The shared reviewer may recognize a valid paraphrase, but it must cite a
+        span that still contains most of the contract's actors, objects, actions,
+        and destinations. This blocks generic evidence such as "证词滑进窗口"
+        from proving the stricter action "林砚亲手递交给监察登记窗口".
+        """
+        if check.constraint_type not in self._SEMANTIC_CAN_OVERRIDE_RULE_MISS:
+            return True
+        matched, _, _ = self._matches(
+            evidence,
+            check.requirement,
+            minimum_coverage=0.7,
+        )
+        return matched
 
     def _append_check(
         self,

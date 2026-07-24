@@ -117,3 +117,41 @@ def test_planner_normalizes_empty_optional_scene_fields_without_a_repair_call() 
     assert beats[0].character_goals == {"林砚": "主角必须推进关键冲突"}
     assert beats[0].obstacle == "门禁即将关闭"
     assert beats[0].outcome
+
+
+def test_explicit_contract_compiles_to_ordered_scenes_without_a_provider_call() -> None:
+    llm = ScriptedLLM([])
+    contract = ChapterContract(
+        chapter_index=1,
+        pov_character="林砚",
+        location="市档案馆",
+        time_context="午夜前",
+        must_happen=[
+            "林砚找到原始证词",
+            "苏遥提醒午夜封存",
+            "林砚亲手把证词递交给监察登记窗口",
+            "登记员记录姓名和时间",
+        ],
+        must_not_happen=["苏遥替林砚作出决定"],
+        character_goals={"林砚": "公开真相", "苏遥": "推动程序"},
+        ending_hook="封存门在林砚身后落锁",
+    )
+
+    beats = PlannerAgent(llm).plan_contract_scenes(
+        ChapterOutline(
+            chapter_index=1,
+            title="雨夜",
+            summary="林砚公开证词并承担代价",
+            conflict="父亲名誉与真相不可兼得",
+            pov_character="林砚",
+        ),
+        contract,
+        target_length=900,
+    )
+
+    assert llm.calls == 0
+    assert len(beats) == 3
+    assert [event for beat in beats for event in beat.must_happen] == contract.must_happen
+    assert all(beat.location == contract.location for beat in beats)
+    assert all(beat.must_not_happen == contract.must_not_happen for beat in beats)
+    assert sum(beat.target_length for beat in beats) == 900

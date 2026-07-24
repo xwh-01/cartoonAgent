@@ -3,7 +3,8 @@ from __future__ import annotations
 import inspect
 import json
 from pathlib import Path
-from types import SimpleNamespace
+
+import pytest
 
 from evals import live_quality
 from evals.live_fixtures import fixed_case_plan
@@ -16,6 +17,7 @@ from evals.live_quality import (
     resolve_pair,
     summarize,
 )
+from novelforge.core.config import AppConfig
 from novelforge.llm.base import LLMResponse
 
 
@@ -32,6 +34,50 @@ def decision(winner: str) -> JudgeDecision:
         scores={"A": score, "B": score},
         hard_failures={"A": [], "B": []},
         reason="evidence",
+    )
+
+
+def completed_trial(
+    winner: str = "treatment",
+    *,
+    case_id: str = "case",
+    hard_passed: bool = True,
+    baseline_calls: int = 1,
+    treatment_calls: int = 4,
+    baseline_tokens: int = 100,
+    treatment_tokens: int = 400,
+) -> dict:
+    return {
+        "case_id": case_id,
+        "pair_decision": {"resolved_winner": winner, "consistent": True},
+        "baseline": {
+            "judge_hard_constraints_passed": True,
+            "call_metrics": {
+                "calls": baseline_calls,
+                "total_tokens": baseline_tokens,
+            },
+        },
+        "treatment": {
+            "judge_hard_constraints_passed": hard_passed,
+            "accepted_by_internal_gate": hard_passed,
+            "all_hard_constraints_passed": hard_passed,
+            "call_metrics": {
+                "calls": treatment_calls,
+                "total_tokens": treatment_tokens,
+            },
+        },
+    }
+
+
+def live_config() -> AppConfig:
+    return AppConfig.model_validate(
+        {
+            "llm": {
+                "provider": "deepseek",
+                "model": "deepseek-chat",
+                "temperature": 0.8,
+            }
+        }
     )
 
 
@@ -82,12 +128,67 @@ def test_order_sensitive_trials_do_not_become_zero_percent_quality_wins() -> Non
 
 
 def test_three_consistent_wins_are_conclusive() -> None:
+    trials = [completed_trial() for _ in range(3)]
+
+    assert summarize(trials)["verdict"] == "treatment_better"
+
+
+def test_quality_wins_cannot_override_a_hard_constraint_regression() -> None:
     trials = [
-        {"pair_decision": {"resolved_winner": "treatment", "consistent": True}}
+        completed_trial(hard_passed=index > 0)
+        for index in range(10)
+    ]
+
+    summary = summarize(trials)
+
+    assert summary["hard_constraint_pass_rates"]["treatment_all"] == 0.9
+    assert summary["verdict"] == "treatment_better"
+
+    trials[0] = completed_trial(hard_passed=False)
+    trials[1] = completed_trial(hard_passed=False)
+    summary = summarize(trials)
+
+    assert summary["hard_constraint_pass_rates"]["treatment_all"] == 0.8
+    assert summary["acceptance_gates"]["hard_constraints"] is False
+    assert summary["verdict"] == "treatment_worse"
+
+
+def test_quality_wins_cannot_override_generation_cost_limit() -> None:
+    trials = [
+        completed_trial(treatment_calls=7, treatment_tokens=20_000)
         for _ in range(3)
     ]
 
-    assert summarize(trials)["verdict"] == "treatment_better"
+    summary = summarize(trials)
+
+    assert summary["acceptance_gates"]["generation_calls"] is False
+    assert summary["acceptance_gates"]["generation_tokens"] is False
+    assert summary["verdict"] == "no_clear_improvement"
+
+
+def test_every_expected_case_requires_three_successful_trials() -> None:
+    trials = [
+        *[completed_trial(case_id="case-a") for _ in range(3)],
+        *[completed_trial(case_id="case-b") for _ in range(2)],
+    ]
+
+    summary = summarize(trials, expected_case_ids={"case-a", "case-b"})
+
+    assert summary["case_coverage"]["case-a"]["passed"] is True
+    assert summary["case_coverage"]["case-b"]["passed"] is False
+    assert summary["verdict"] == "insufficient_evidence"
+
+
+def test_execution_failure_prevents_a_success_verdict() -> None:
+    trials = [
+        *[completed_trial() for _ in range(3)],
+        {"case_id": "case", "trial": 4, "status": "failed", "error": "provider failed"},
+    ]
+
+    summary = summarize(trials)
+
+    assert summary["acceptance_gates"]["execution_reliability"] is False
+    assert summary["verdict"] == "insufficient_evidence"
 
 
 def test_summary_reports_hard_constraint_and_generation_cost_deltas() -> None:
@@ -178,12 +279,13 @@ def test_resume_appends_trials_and_rebuilds_a_combined_summary(tmp_path, monkeyp
     monkeypatch.setattr(
         live_quality,
         "load_config",
-        lambda _path: SimpleNamespace(llm=SimpleNamespace(provider="deepseek", model="deepseek-chat", temperature=0.8)),
+        lambda _path: live_config(),
     )
+    monkeypatch.setattr(live_quality, "_git_state", lambda: ("abc123", True))
     monkeypatch.setattr(
         live_quality,
         "run_trial",
-        lambda _case, _config, index: {
+        lambda _case, _config, index, **_kwargs: {
             "case_id": "case",
             "trial": index,
             "pair_decision": {"resolved_winner": "treatment", "consistent": True},
@@ -201,6 +303,49 @@ def test_resume_appends_trials_and_rebuilds_a_combined_summary(tmp_path, monkeyp
     assert (destination / "case-2.json").is_file()
     assert summary["trials"] == 2
     assert summary["attempted_trials"] == 2
+
+
+def test_live_suite_refuses_a_dirty_or_uncommitted_revision(tmp_path, monkeypatch) -> None:
+    cases_dir = tmp_path / "cases"
+    cases_dir.mkdir()
+    (cases_dir / "case.json").write_text(
+        LiveCase(id="case", title="题目", premise="前提").model_dump_json(),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(live_quality, "load_config", lambda _path: live_config())
+    monkeypatch.setattr(live_quality, "_git_state", lambda: ("abc123", False))
+
+    with pytest.raises(RuntimeError, match="clean, committed Git revision"):
+        live_quality.run_suite(
+            cases_dir=cases_dir,
+            output_dir=tmp_path / "results",
+            repetitions=1,
+        )
+
+
+def test_resume_refuses_evidence_from_a_different_revision(tmp_path, monkeypatch) -> None:
+    cases_dir = tmp_path / "cases"
+    cases_dir.mkdir()
+    (cases_dir / "case.json").write_text(
+        LiveCase(id="case", title="题目", premise="前提").model_dump_json(),
+        encoding="utf-8",
+    )
+    output_dir = tmp_path / "results"
+    output_dir.mkdir()
+    (output_dir / "summary.json").write_text(
+        json.dumps({"git_revision": "old-revision"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(live_quality, "load_config", lambda _path: live_config())
+    monkeypatch.setattr(live_quality, "_git_state", lambda: ("new-revision", True))
+
+    with pytest.raises(RuntimeError, match="different Git revision"):
+        live_quality.run_suite(
+            cases_dir=cases_dir,
+            output_dir=output_dir,
+            repetitions=1,
+            resume=True,
+        )
 
 
 def test_recompute_saved_summary_keeps_raw_trials_and_applies_current_protocol(tmp_path) -> None:
@@ -260,6 +405,51 @@ def test_judge_repairs_one_malformed_provider_response() -> None:
 
     assert result.winner == "A"
     assert len(calls) == 2
+
+
+def test_judge_has_a_second_bounded_repair_for_repeated_malformed_json() -> None:
+    valid = json.dumps(
+        {
+            "winner": "TIE",
+            "scores": {
+                label: {
+                    "plot_progression": 8,
+                    "character_fidelity": 8,
+                    "continuity": 8,
+                    "scene_quality": 8,
+                    "prose_quality": 8,
+                }
+                for label in ("A", "B")
+            },
+            "hard_failures": {"A": [], "B": []},
+            "reason": "evidence",
+        }
+    )
+
+    class SequencedClient:
+        def __init__(self) -> None:
+            self.responses = iter(
+                [
+                    LLMResponse(content='{"winner":"A"'),
+                    LLMResponse(content='{"winner":"TIE","scores":'),
+                    LLMResponse(content=valid),
+                ]
+            )
+
+        def chat_completion_result(self, *_args, **_kwargs) -> LLMResponse:
+            return next(self.responses)
+
+    result, calls = live_quality._judge(  # noqa: SLF001
+        SequencedClient(),
+        LiveCase(id="case", title="题目", premise="前提"),
+        {},
+        {},
+        "正文 A",
+        "正文 B",
+    )
+
+    assert result.winner == "TIE"
+    assert len(calls) == 3
 
 
 def test_judge_prompt_treats_must_not_as_a_prohibition_not_a_requirement() -> None:

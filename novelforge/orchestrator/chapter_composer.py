@@ -77,16 +77,24 @@ class ChapterComposer:
             for character_id, history in story.knowledge.character_states.items()
         }
         try:
-            beats = self.planner.generate_beats(
-                outline,
-                context,
-                story=story,
-                contract=contract,
-                previous_chapter_summary=previous_summary,
-                character_states=states,
-                style_requirements=story.style_guide,
-                target_length=self.target_length,
-            )
+            compile_contract = getattr(self.planner, "plan_contract_scenes", None)
+            if callable(compile_contract) and contract.must_happen:
+                beats = compile_contract(
+                    outline,
+                    contract,
+                    target_length=self.target_length,
+                )
+            else:
+                beats = self.planner.generate_beats(
+                    outline,
+                    context,
+                    story=story,
+                    contract=contract,
+                    previous_chapter_summary=previous_summary,
+                    character_states=states,
+                    style_requirements=story.style_guide,
+                    target_length=self.target_length,
+                )
             plan = self.obligation_compiler.compile(contract, beats)
             if not plan.is_executable:
                 messages = "; ".join(item.message for item in plan.conflicts)
@@ -136,13 +144,71 @@ class ChapterComposer:
                 for item in execution_plan.obligations_for_scene(scene.scene_index)
             ]
 
+        ordered_scenes = sorted(candidate.beats, key=lambda item: item.scene_index)
+        write_sequence = getattr(self.writer, "write_scene_sequence", None)
+        if callable(write_sequence):
+            states_by_scene = {
+                scene.scene_index: self.scene_character_states(
+                    story,
+                    scene,
+                    outline.chapter_index,
+                )
+                for scene in ordered_scenes
+            }
+            contexts_by_scene: dict[int, str] = {}
+            if self.scene_context_builder is not None:
+                contexts_by_scene = {
+                    scene.scene_index: self.scene_context_builder.build_scene_context(
+                        outline.chapter_index,
+                        story,
+                        scene,
+                    ).content
+                    for scene in ordered_scenes
+                }
+            try:
+                sequence = write_sequence(
+                    story_premise=story.premise,
+                    contract=contract,
+                    scenes=ordered_scenes,
+                    character_states=states_by_scene,
+                    style_requirements=story.style_guide,
+                    scene_contexts=contexts_by_scene,
+                )
+            except GenerationBudgetExceeded:
+                raise
+            except Exception:
+                sequence = None
+            if sequence is not None and len(sequence) == len(ordered_scenes):
+                sequence_previous_end: SceneEndState | None = None
+                for scene, draft in zip(ordered_scenes, sequence, strict=True):
+                    polished = polish_draft(
+                        story,
+                        outline.chapter_index,
+                        draft.content,
+                    )
+                    scene.content = polished
+                    final_end_state = draft.ending_state
+                    if polished.strip() != draft.content.strip():
+                        final_end_state = self.writer.reconcile_scene_end_state(
+                            content=polished,
+                            scene=scene,
+                            previous_scene_end_state=sequence_previous_end,
+                        )
+                    scene.end_state = final_end_state.model_dump()
+                    scene.status = "completed"
+                    sequence_previous_end = final_end_state
+                candidate.sync_content_from_scenes()
+                candidate.status = "draft"
+                candidate.summary = outline.summary
+                return candidate
+
         previous_end: SceneEndState | None = None
         completed_obligations: list[dict] = []
         # Contract exclusions are carried once, in each scene's explicit
         # HARD_EXCLUSIONS packet. Keep this list for writer-wide style and
         # transition guardrails only, rather than repeating the contract.
         forbidden = [*self.DEFAULT_FORBIDDEN_ACTIONS]
-        for scene in sorted(candidate.beats, key=lambda item: item.scene_index):
+        for scene in ordered_scenes:
             try:
                 constraints = self.validate_transition(previous_end, scene)
                 character_states = self.scene_character_states(

@@ -79,17 +79,37 @@ class PairDecision:
     consistency_mode: str = "exact"
 
 
+@dataclass(frozen=True)
+class AcceptanceThresholds:
+    """Non-negotiable evidence gates for a successful live upgrade."""
+
+    repetitions_per_case: int = 3
+    treatment_win_rate: float = 0.6
+    order_consistency_rate: float = 0.8
+    treatment_hard_constraint_pass_rate: float = 0.9
+    max_execution_failures: int = 0
+    max_extra_generation_calls: float = 5.0
+    max_extra_generation_tokens: float = 15_000.0
+
+
+DEFAULT_THRESHOLDS = AcceptanceThresholds()
+
+
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _git_revision() -> str:
+def _git_state() -> tuple[str, bool]:
     try:
-        return subprocess.check_output(
+        revision = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
         ).strip()
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain"], text=True, stderr=subprocess.DEVNULL
+        )
+        return revision, not bool(status.strip())
     except (OSError, subprocess.SubprocessError):
-        return "unknown"
+        return "unknown", False
 
 
 def _response_dict(response: LLMResponse) -> dict[str, Any]:
@@ -117,6 +137,17 @@ def _call_metrics(responses: list[LLMResponse]) -> dict[str, int | None]:
 def _history_since(llm: LLMClient, start: int) -> list[LLMResponse]:
     history = getattr(llm, "call_history", None)
     return list(history[start:]) if isinstance(history, list) else []
+
+
+def _run_metadata(config: AppConfig, git_revision: str) -> dict[str, Any]:
+    return {
+        "git_revision": git_revision,
+        "provider": config.llm.provider,
+        "model": config.llm.model,
+        "temperature": config.llm.temperature,
+        "max_tokens": config.llm.max_tokens,
+        "generation": config.generation.model_dump(mode="json"),
+    }
 
 
 def _judge_failures(
@@ -233,9 +264,17 @@ def _judge(
         ],
         temperature=0.0,
     )
-    try:
-        return JudgeDecision.model_validate(extract_json(response.content)), [response]
-    except Exception as exc:
+    responses = [response]
+    last_response = response
+    last_error: Exception | None = None
+    for _ in range(2):
+        try:
+            return (
+                JudgeDecision.model_validate(extract_json(last_response.content)),
+                responses,
+            )
+        except Exception as exc:
+            last_error = exc
         repair = llm.chat_completion_result(
             [
                 {
@@ -247,15 +286,22 @@ def _judge(
                     "content": (
                         "将以下盲评结果修复为符合 JSON Schema 的对象。保留原有的赢家、分数、"
                         "硬约束失败项和理由；不得重新评判候选文本或添加新事实。\n"
-                        f"解析错误：{exc}\n"
+                        f"解析错误：{last_error}\n"
                         f"JSON Schema：{json.dumps(JudgeDecision.model_json_schema(), ensure_ascii=False)}\n"
-                        f"待修复结果：{response.content}"
+                        f"待修复结果：{last_response.content}"
                     ),
                 },
             ],
             temperature=0.0,
         )
-        return JudgeDecision.model_validate(extract_json(repair.content)), [response, repair]
+        responses.append(repair)
+        last_response = repair
+    try:
+        return JudgeDecision.model_validate(extract_json(last_response.content)), responses
+    except Exception:
+        if last_error is not None:
+            raise last_error
+        raise
 
 
 def resolve_pair(first: JudgeDecision, second: JudgeDecision) -> PairDecision:
@@ -311,7 +357,13 @@ def _hard_metrics(text: str, case: LiveCase) -> dict[str, Any]:
     }
 
 
-def run_trial(case: LiveCase, config: AppConfig, trial_index: int) -> dict[str, Any]:
+def run_trial(
+    case: LiveCase,
+    config: AppConfig,
+    trial_index: int,
+    *,
+    git_revision: str | None = None,
+) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix=f"novelforge-live-{case.id}-") as temp:
         engine = NovelForgeEngine(_live_config(config, Path(temp), case.target_characters))
         try:
@@ -388,6 +440,10 @@ def run_trial(case: LiveCase, config: AppConfig, trial_index: int) -> dict[str, 
             return {
                 "trial": trial_index,
                 "case_id": case.id,
+                "run_metadata": _run_metadata(
+                    config,
+                    git_revision or _git_state()[0],
+                ),
                 "contract_source": contract_source,
                 "outline": outline_data,
                 "contract": contract_data,
@@ -409,6 +465,9 @@ def run_trial(case: LiveCase, config: AppConfig, trial_index: int) -> dict[str, 
                     "budget": treatment.budget.model_dump(mode="json") if treatment.budget else None,
                     "candidate_selections": [
                         item.model_dump(mode="json") for item in treatment.candidate_selections
+                    ],
+                    "scene_patches": [
+                        item.model_dump(mode="json") for item in treatment.applied_patches
                     ],
                     "call_metrics": _call_metrics(treatment_calls),
                     "judge_hard_failures": treatment_failures,
@@ -462,7 +521,13 @@ def run_trial(case: LiveCase, config: AppConfig, trial_index: int) -> dict[str, 
             engine.close()
 
 
-def summarize(trials: list[dict[str, Any]], minimum_trials: int = 3) -> dict[str, Any]:
+def summarize(
+    trials: list[dict[str, Any]],
+    minimum_trials: int = 3,
+    *,
+    expected_case_ids: set[str] | None = None,
+    thresholds: AcceptanceThresholds = DEFAULT_THRESHOLDS,
+) -> dict[str, Any]:
     completed = [item for item in trials if "pair_decision" in item]
     failed = [item for item in trials if "pair_decision" not in item]
     decisions = [item["pair_decision"]["resolved_winner"] for item in completed]
@@ -472,18 +537,10 @@ def summarize(trials: list[dict[str, Any]], minimum_trials: int = 3) -> dict[str
     ties = decisions.count("tie")
     uncertain = decisions.count("uncertain")
     resolved = treatment_wins + baseline_wins + ties
-    conclusive = len(completed) >= minimum_trials and uncertain / len(completed) <= 0.2
     # Only swapped-order-consistent decisions are quality evidence. A failed
     # call or an order-sensitive decision must not silently become a 0% win.
     win_rate = treatment_wins / resolved if resolved else None
-    if not conclusive:
-        verdict = "insufficient_evidence"
-    elif win_rate >= 0.6 and treatment_wins > baseline_wins:
-        verdict = "treatment_better"
-    elif baseline_wins > treatment_wins:
-        verdict = "treatment_worse"
-    else:
-        verdict = "no_clear_improvement"
+
     def rate(values: list[bool]) -> float | None:
         return round(sum(values) / len(values), 3) if values else None
 
@@ -511,6 +568,79 @@ def summarize(trials: list[dict[str, Any]], minimum_trials: int = 3) -> dict[str
         )
         for field in baseline_metrics
     }
+    treatment_hard_pass_rate = rate(
+        [bool(item.get("treatment", {}).get("all_hard_constraints_passed")) for item in completed]
+    )
+    order_consistency_rate = round(consistent / len(completed), 3) if completed else None
+    completed_by_case: dict[str, int] = {}
+    for item in completed:
+        case_id = str(item.get("case_id") or "").strip()
+        if case_id:
+            completed_by_case[case_id] = completed_by_case.get(case_id, 0) + 1
+    required_cases = sorted(expected_case_ids or completed_by_case)
+    case_coverage = {
+        case_id: {
+            "completed": completed_by_case.get(case_id, 0),
+            "required": thresholds.repetitions_per_case,
+            "passed": completed_by_case.get(case_id, 0) >= thresholds.repetitions_per_case,
+        }
+        for case_id in required_cases
+    }
+    coverage_passed = (
+        all(item["passed"] for item in case_coverage.values())
+        if case_coverage
+        else len(completed) >= minimum_trials
+    )
+    evidence_complete = (
+        len(completed) >= minimum_trials
+        and coverage_passed
+        and len(failed) <= thresholds.max_execution_failures
+        and win_rate is not None
+        and order_consistency_rate is not None
+        and treatment_hard_pass_rate is not None
+        and change["calls"] is not None
+        and change["total_tokens"] is not None
+    )
+    gate_results = {
+        "case_coverage": coverage_passed,
+        "execution_reliability": len(failed) <= thresholds.max_execution_failures,
+        "quality": (
+            win_rate is not None
+            and win_rate >= thresholds.treatment_win_rate
+            and treatment_wins > baseline_wins
+        ),
+        "order_consistency": (
+            order_consistency_rate is not None
+            and order_consistency_rate >= thresholds.order_consistency_rate
+        ),
+        "hard_constraints": (
+            treatment_hard_pass_rate is not None
+            and treatment_hard_pass_rate
+            >= thresholds.treatment_hard_constraint_pass_rate
+        ),
+        "generation_calls": (
+            change["calls"] is not None
+            and change["calls"] <= thresholds.max_extra_generation_calls
+        ),
+        "generation_tokens": (
+            change["total_tokens"] is not None
+            and change["total_tokens"] <= thresholds.max_extra_generation_tokens
+        ),
+    }
+    failed_gates = [name for name, passed in gate_results.items() if not passed]
+    if not evidence_complete:
+        verdict = "insufficient_evidence"
+    elif all(gate_results.values()):
+        verdict = "treatment_better"
+    elif baseline_wins > treatment_wins or (
+        treatment_hard_pass_rate is not None
+        and treatment_hard_pass_rate
+        < thresholds.treatment_hard_constraint_pass_rate
+    ):
+        verdict = "treatment_worse"
+    else:
+        verdict = "no_clear_improvement"
+
     review_mode_counts: dict[str, int] = {}
     failure_categories: dict[str, int] = {}
     selected_scene_count = 0
@@ -543,7 +673,12 @@ def summarize(trials: list[dict[str, Any]], minimum_trials: int = 3) -> dict[str
             for item in failed
         ],
         "minimum_trials": minimum_trials,
-        "order_consistency_rate": round(consistent / len(completed), 3) if completed else None,
+        "required_case_ids": required_cases,
+        "case_coverage": case_coverage,
+        "acceptance_thresholds": asdict(thresholds),
+        "acceptance_gates": gate_results,
+        "failed_acceptance_gates": failed_gates,
+        "order_consistency_rate": order_consistency_rate,
         "treatment_wins": treatment_wins,
         "baseline_wins": baseline_wins,
         "ties": ties,
@@ -565,9 +700,7 @@ def summarize(trials: list[dict[str, Any]], minimum_trials: int = 3) -> dict[str
             "treatment_internal_gate": rate(
                 [bool(item.get("treatment", {}).get("accepted_by_internal_gate")) for item in completed]
             ),
-            "treatment_all": rate(
-                [bool(item.get("treatment", {}).get("all_hard_constraints_passed")) for item in completed]
-            ),
+            "treatment_all": treatment_hard_pass_rate,
         },
         "average_generation_call_metrics": {
             "baseline": baseline_metrics,
@@ -634,12 +767,21 @@ def recompute_saved_summary(output_dir: Path) -> Path:
         if original_summary_path.is_file()
         else {}
     )
+    original_required_cases = (
+        original.get("summary", {}).get("required_case_ids")
+        or original.get("required_case_ids")
+        or original.get("cases")
+        or []
+    )
     report = {
         **original,
         "recomputed_at": datetime.now(UTC).isoformat(),
         "aggregation_protocol": "swapped_order_v2_corroborated_hard_failures",
         "raw_trial_files": [path.name for path in sorted(output_dir.glob("*-*.json"))],
-        "summary": summarize(trials),
+        "summary": summarize(
+            trials,
+            expected_case_ids=set(original_required_cases) or None,
+        ),
     }
     destination = output_dir / "summary.recomputed.json"
     destination.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -657,10 +799,18 @@ def run_suite(
     config = load_config(config_path)
     if config.llm.provider.lower() in {"mock", "local", "fake"}:
         raise RuntimeError("Live quality evaluation refuses mock providers.")
-    cases = [
+    git_revision, worktree_clean = _git_state()
+    if git_revision == "unknown" or not worktree_clean:
+        raise RuntimeError(
+            "Live quality evaluation requires a clean, committed Git revision."
+        )
+    available_cases = [
         LiveCase.model_validate_json(path.read_text(encoding="utf-8"))
         for path in sorted(cases_dir.glob("*.json"))
     ]
+    run_metadata = _run_metadata(config, git_revision)
+    required_case_ids = {case.id for case in available_cases}
+    cases = available_cases
     if case_ids:
         found = {case.id for case in cases}
         unknown = case_ids - found
@@ -676,6 +826,20 @@ def run_suite(
             raise RuntimeError("--resume requires an explicit --output-dir.")
         if not destination.is_dir():
             raise RuntimeError(f"Cannot resume missing evaluation directory: {destination}")
+        prior_summary_path = destination / "summary.json"
+        if prior_summary_path.is_file():
+            prior_report = json.loads(prior_summary_path.read_text(encoding="utf-8"))
+            prior_revision = prior_report.get("git_revision")
+            if prior_revision and prior_revision != git_revision:
+                raise RuntimeError(
+                    "Cannot resume evidence from a different Git revision: "
+                    f"{prior_revision} != {git_revision}"
+                )
+            prior_metadata = prior_report.get("run_metadata")
+            if prior_metadata and prior_metadata != run_metadata:
+                raise RuntimeError(
+                    "Cannot resume evidence with different model or generation parameters."
+                )
     else:
         destination.mkdir(parents=True, exist_ok=False)
 
@@ -698,11 +862,12 @@ def run_suite(
         first_index = max(prior_indices, default=0) + 1
         for index in range(first_index, first_index + repetitions):
             try:
-                trial = run_trial(case, config, index)
+                trial = run_trial(case, config, index, git_revision=git_revision)
             except Exception as exc:
                 trial = {
                     "trial": index,
                     "case_id": case.id,
+                    "run_metadata": run_metadata,
                     "status": "failed",
                     "error_type": type(exc).__name__,
                     "error": str(exc)[:500],
@@ -715,12 +880,14 @@ def run_suite(
     report = {
         "kind": "real_provider_blind_ab",
         "created_at": datetime.now(UTC).isoformat(),
-        "git_revision": _git_revision(),
+        "git_revision": git_revision,
+        "worktree_clean": worktree_clean,
+        "run_metadata": run_metadata,
         "provider": config.llm.provider,
         "model": config.llm.model,
         "temperature": config.llm.temperature,
         "cases": [case.id for case in cases],
-        "summary": summarize(trials),
+        "summary": summarize(trials, expected_case_ids=required_case_ids),
         "trial_files": [f"{item['case_id']}-{item['trial']}.json" for item in trials],
     }
     (destination / "summary.json").write_text(
@@ -772,7 +939,10 @@ def main() -> int:
     print(json.dumps(summary["summary"], ensure_ascii=False))
     print(f"Evidence written to {destination}")
     failed = int(summary["summary"].get("failed_trials", 0))
-    return 0 if summary["summary"]["verdict"] != "treatment_worse" and not failed else 1
+    verdict = summary["summary"]["verdict"]
+    if args.case_ids:
+        return 0 if verdict != "treatment_worse" and not failed else 1
+    return 0 if verdict == "treatment_better" and not failed else 1
 
 
 if __name__ == "__main__":

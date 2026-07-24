@@ -169,6 +169,85 @@ class PlannerAgent(BaseAgent):
                 beat.target_length = normalized
         return beats
 
+    def plan_contract_scenes(
+        self,
+        chapter_outline: ChapterOutline,
+        contract: ChapterContract,
+        *,
+        target_length: int = 1800,
+    ) -> list[Beat]:
+        """Compile an explicit chapter contract into a deterministic scene arc.
+
+        A chapter contract already fixes the events being measured. Asking a
+        model to reinterpret those events as a second plan adds cost and can
+        rename actors, reorder actions, or omit a contract anchor before prose
+        generation even starts. This compiler keeps the author-owned event
+        order and leaves creative realization to the writer.
+        """
+        required = [item.strip() for item in contract.must_happen if item.strip()]
+        scene_count = min(3, max(1, len(required)))
+        if len(required) == 2:
+            scene_count = 2
+        groups = [
+            required[(index * len(required)) // scene_count : ((index + 1) * len(required)) // scene_count]
+            for index in range(scene_count)
+        ]
+        if not required:
+            groups = [[chapter_outline.summary or chapter_outline.conflict or "推进本章冲突"]]
+            scene_count = 1
+
+        labels = ("压力建立", "选择逼近", "行动与代价")
+        characters = list(
+            dict.fromkeys(
+                [
+                    item
+                    for item in (
+                        contract.pov_character,
+                        chapter_outline.pov_character,
+                        *contract.character_goals,
+                    )
+                    if item
+                ]
+            )
+        )
+        goals = dict(contract.character_goals)
+        if not goals:
+            goals[contract.pov_character or chapter_outline.pov_character or "主角"] = (
+                chapter_outline.summary or "推进本章目标"
+            )
+        base_length, remainder = divmod(max(target_length, scene_count), scene_count)
+        beats: list[Beat] = []
+        for offset, events in enumerate(groups):
+            scene_index = offset + 1
+            next_events = groups[offset + 1] if offset + 1 < len(groups) else []
+            beats.append(
+                Beat(
+                    scene_index=scene_index,
+                    title=f"{chapter_outline.title}·{labels[min(offset, len(labels) - 1)]}",
+                    purpose="；".join(events),
+                    pov_character=contract.pov_character or chapter_outline.pov_character or "",
+                    location=contract.location,
+                    time_context=contract.time_context,
+                    participating_characters=characters,
+                    character_goals=goals,
+                    conflict=chapter_outline.conflict,
+                    obstacle=chapter_outline.conflict or contract.notes or "时间与选择形成压力",
+                    must_happen=list(events),
+                    must_not_happen=list(contract.must_not_happen),
+                    information_revealed=list(events),
+                    start_state={},
+                    end_state={},
+                    transition_to_next=(
+                        f"承接当前结果并推进：{next_events[0]}" if next_events else contract.ending_hook
+                    ),
+                    target_length=base_length + (1 if offset < remainder else 0),
+                    description=f"按合同顺序完成第 {scene_index} 组事件，并保留后续事件空间。",
+                    goal="；".join(events),
+                    outcome=events[-1],
+                )
+            )
+        return beats
+
     @staticmethod
     def _normalize_scene_plan(
         beats: list[Beat],

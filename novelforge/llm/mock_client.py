@@ -21,6 +21,32 @@ class MockLLMClient(LLMClient):
         # recalled context, which may legitimately contain old marker strings.
         if last_user.startswith("generate_beats"):
             return self._mock_scene_plan()
+        if last_user.startswith("scene_sequence_draft"):
+            packets_match = re.search(
+                r"SCENE_PACKETS\n(.*?)\nSTYLE_REQUIREMENTS",
+                last_user,
+                re.DOTALL,
+            )
+            try:
+                packets = json.loads(packets_match.group(1)) if packets_match else []
+            except Exception:
+                packets = []
+            sections = []
+            for packet in packets:
+                scene_index = int(packet.get("scene_index") or 1)
+                obligations = [
+                    str(item.get("requirement") or "").strip()
+                    for item in packet.get("contract_obligations") or []
+                    if item.get("mode") in {"must_include", "must_end_with", "must_show_source"}
+                    and str(item.get("requirement") or "").strip()
+                ]
+                actions = "。".join(obligations)
+                sections.append(
+                    f"<<<SCENE_{scene_index}>>>\n"
+                    f"场景{scene_index}中，人物在压力下主动推进目标。{actions}。"
+                    "阻碍没有消失，选择立刻带来可见代价，前一场留下的动作与物件位置保持不变。"
+                )
+            return "\n".join(sections)
         if '"marker": "director_plan"' in prompt:
             try:
                 payload = json.loads(messages[-1].get("content", "{}"))
@@ -724,13 +750,13 @@ class MockLLMClient(LLMClient):
                 ensure_ascii=False,
             )
         if "prose_polish" in prompt:
-            return (
-                "【润色稿】\n"
-                "夜色压低了街角的灯光，薄雾贴着地面缓缓流动。\n\n"
-                "主角站在岔路口，听见自己的呼吸被四周的寂静放大。那条刚刚到手的线索像一枚发烫的硬币，"
-                "压在掌心，也压在选择上。他知道退后一步会更安全，可有些真相一旦露出边角，就再也无法装作没看见。\n\n"
-                "远处传来钟声。他向前踏出半步，风掠过耳侧，危险也随之逼近。"
+            draft_match = re.search(
+                r"草稿正文:\n(.*?)\n只输出润色后的小说正文。",
+                last_user,
+                re.DOTALL,
             )
+            draft = draft_match.group(1).strip() if draft_match else self._last_user_text(messages)
+            return "【润色稿】\n" + draft
         if "润色" in prompt or "revise_chapter" in prompt:
             return "【修订稿】\n" + self._last_user_text(messages)
         if "generate_outline" in prompt:

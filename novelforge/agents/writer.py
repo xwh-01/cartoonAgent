@@ -187,6 +187,114 @@ class WriterAgent(BaseAgent):
         draft.content = draft.content.strip()
         return draft
 
+    def write_scene_sequence(
+        self,
+        *,
+        story_premise: str,
+        contract: ChapterContract,
+        scenes: list[Beat],
+        character_states: dict[int, dict],
+        style_requirements: str,
+        scene_contexts: dict[int, str] | None = None,
+    ) -> list[SceneDraft] | None:
+        """Draft the complete scene sequence in one cohesion-aware prose call.
+
+        Independent scene calls cannot see the actual preceding prose, which
+        caused repeated actions, renamed entities, and broken minute-by-minute
+        timelines in the v0.4 blind run. A single call still returns scene-native
+        prose, but lets the writer coordinate transitions and perform every hard
+        action exactly once.
+        """
+        ordered = sorted(scenes, key=lambda item: item.scene_index)
+        if not ordered:
+            return None
+        packets = []
+        for scene in ordered:
+            obligations = [
+                {
+                    "id": str(item.get("id", "")),
+                    "mode": str(item.get("mode", "")),
+                    "requirement": str(item.get("requirement", "")).strip(),
+                }
+                for item in scene.contract_obligations
+                if str(item.get("requirement", "")).strip()
+            ]
+            packets.append(
+                {
+                    "scene_index": scene.scene_index,
+                    "title": scene.title,
+                    "purpose": scene.purpose or scene.goal,
+                    "pov": scene.pov_character or contract.pov_character,
+                    "location": scene.location or contract.location,
+                    "time": scene.time_context or contract.time_context,
+                    "characters": scene.participating_characters,
+                    "character_goals": scene.character_goals,
+                    "obstacle": scene.obstacle or scene.conflict,
+                    "outcome": scene.outcome,
+                    "target_length": scene.target_length,
+                    "contract_obligations": obligations,
+                    "character_states": character_states.get(scene.scene_index, {}),
+                    "canonical_context": (scene_contexts or {}).get(scene.scene_index, "")[:1200],
+                }
+            )
+        markers = "\n".join(f"<<<SCENE_{scene.scene_index}>>>" for scene in ordered)
+        system = (
+            "你是成熟的长篇小说作者。一次写完同一章的全部场景，但必须按指定标记分隔。"
+            "只输出标记和小说正文，不输出 JSON、Markdown、提纲或创作解释。"
+            "全章使用同一组人物、物件、地点和时间线；相邻场景必须承接上一场的最后动作，"
+            "不得重新表演已经完成的事件，不得改名、重复倒计时或让物件位置回退。"
+            "人物在压力下主动选择并承担立即可见的代价；用动作、环境、声音和潜台词呈现，"
+            "避免道德总结、说明书式解释和模板化收束。"
+            "每条 must_include 只在分配场景中完成一次，并明确写出义务里的命名人物、关键物件、"
+            "动作、目的地或记录载体；不得用泛称替代合同锚点。must_exclude 在全章都绝不能发生。"
+            "must_end_with 必须成为最后场景最后一段的可见结果。"
+        )
+        user = (
+            "scene_sequence_draft\n"
+            f"STORY_PREMISE\n{story_premise}\n"
+            f"CHAPTER_CONTRACT\n{contract.model_dump_json()}\n"
+            f"SCENE_PACKETS\n{json.dumps(packets, ensure_ascii=False, default=str)}\n"
+            f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
+            "OUTPUT_FORMAT\n"
+            "每个标记必须单独占一行、按顺序且只出现一次；标记之间只能是该场景正文：\n"
+            f"{markers}"
+        )
+        raw = self._chat(system, user, temperature=0.35)
+        contents = self._parse_scene_sequence(raw, ordered)
+        if contents is None:
+            return None
+        return [
+            SceneDraft(
+                content=content,
+                ending_state=self._conservative_scene_end_state(scene),
+            )
+            for scene, content in zip(ordered, contents, strict=True)
+        ]
+
+    @classmethod
+    def _parse_scene_sequence(cls, raw: str, scenes: list[Beat]) -> list[str] | None:
+        text = cls._strip_fence(raw).strip()
+        expected = [scene.scene_index for scene in scenes]
+        marker = re.compile(r"(?m)^<<<SCENE_(\d+)>>>\s*$")
+        matches = list(marker.finditer(text))
+        if matches:
+            indexes = [int(item.group(1)) for item in matches]
+            if indexes != expected:
+                return None
+            contents = [
+                text[item.end() : matches[position + 1].start() if position + 1 < len(matches) else None].strip()
+                for position, item in enumerate(matches)
+            ]
+            return contents if all(contents) else None
+        if len(scenes) == 1 and text and not text.startswith(("{", "[")):
+            return [text]
+        parts = [
+            item.strip()
+            for item in re.split(r"\n\s*\*{3}\s*\n", text)
+            if item.strip()
+        ]
+        return parts if len(parts) == len(scenes) else None
+
     def _scene_draft_or_prose(self, raw: str, scene: Beat) -> SceneDraft | None:
         """Preserve usable prose when a provider misses only the JSON envelope.
 

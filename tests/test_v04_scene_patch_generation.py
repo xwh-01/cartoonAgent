@@ -19,6 +19,7 @@ from novelforge.domain import (
     ContinuityAuditReport,
     QualityReviewReport,
     QualityScores,
+    RevisionIssue,
     SceneCandidateSelection,
     SceneEndState,
     ScenePatch,
@@ -179,13 +180,23 @@ class _Continuity:
 
 class _Critic:
     def review_quality_scorecard(self, _content, _outline, _story, extra_context=""):
-        return QualityReviewReport(scores=QualityScores(
-            logic_consistency=9,
-            character_fidelity=9,
-            foreshadowing_handling=9,
-            pacing=9,
-            style_uniformity=9,
-        ))
+        return QualityReviewReport(
+            scores=QualityScores(
+                logic_consistency=9,
+                character_fidelity=9,
+                foreshadowing_handling=9,
+                pacing=9,
+                style_uniformity=9,
+            ),
+            issues=[
+                RevisionIssue(
+                    dimension="scene_quality",
+                    severity="medium",
+                    description="后续场景缺少具体感官压力。",
+                    evidence="后续场景",
+                )
+            ],
+        )
 
     def select_scene_candidate(self, *, scene, candidates, **_kwargs):
         selected = next(key for key, content in candidates.items() if "表现稿" in content)
@@ -261,6 +272,8 @@ def test_quality_search_hard_gates_then_blind_selects_and_locally_audits(planned
     assert outcome.candidate.beats[1].content.startswith("表现稿")
     assert outcome.candidate.scene_content_is_current()
     assert outcome.candidate_selections
+    assert outcome.applied_patches
+    assert outcome.to_report().scene_patches == list(outcome.applied_patches)
     assert continuity.local_calls == [(2,)]
     assert any("表现稿" in content for content in contracts.calls)
 
@@ -384,7 +397,7 @@ def test_generation_token_budget_blocks_an_oversized_prompt_before_provider_use(
     assert outcome.budget.exhausted_reason == "max_tokens"
 
 
-def test_engine_runs_the_v04_search_selection_and_local_audit_path(tmp_path) -> None:
+def test_engine_skips_quality_search_without_a_cited_scene_risk(tmp_path) -> None:
     config = AppConfig.model_validate(
         {
             "llm": {"provider": "mock"},
@@ -419,11 +432,10 @@ def test_engine_runs_the_v04_search_selection_and_local_audit_path(tmp_path) -> 
 
         assert outcome.accepted is True
         assert outcome.candidate.scene_content_is_current()
-        assert outcome.candidate_selections
-        assert outcome.assessments[-1].review_mode == "incremental_contract"
-        assert outcome.assessments[-1].changed_scene_indexes
-        assert outcome.assessments[-1].continuity.audit_method == "local_patch"
+        assert not outcome.candidate_selections
+        assert outcome.assessments[-1].review_mode == "unified"
         assert outcome.budget is not None
+        assert outcome.budget.calls_used <= 3
         assert outcome.budget.calls_used <= outcome.budget.max_calls
     finally:
         engine.close()

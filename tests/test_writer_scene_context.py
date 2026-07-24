@@ -147,3 +147,81 @@ def test_writer_promotes_negative_parts_of_required_events_to_hard_conditions() 
 
     assert "NEGATIVE_CONDITIONS" in llm.systems[0]
     assert "没有塞进口袋" in llm.systems[0]
+
+
+def test_writer_drafts_a_cohesive_scene_sequence_in_one_call() -> None:
+    class SequenceLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.prompt = ""
+
+        def chat_completion(self, messages, **_kwargs) -> str:
+            self.calls += 1
+            self.prompt = messages[-1]["content"]
+            return (
+                "<<<SCENE_1>>>\n林砚找到原始证词，雨声压住他的呼吸。\n"
+                "<<<SCENE_2>>>\n他承接刚才的动作，亲手把原始证词递交给监察登记窗口。"
+            )
+
+    llm = SequenceLLM()
+    first = _scene()
+    first.contract_obligations = [
+        {
+            "id": "find",
+            "mode": "must_include",
+            "requirement": "林砚找到原始证词",
+        }
+    ]
+    second = _scene().model_copy(
+        update={
+            "scene_index": 2,
+            "title": "递交",
+            "contract_obligations": [
+                {
+                    "id": "submit",
+                    "mode": "must_include",
+                    "requirement": "林砚亲手把原始证词递交给监察登记窗口",
+                }
+            ],
+        }
+    )
+
+    drafts = WriterAgent(llm).write_scene_sequence(
+        story_premise="真相需要付出代价。",
+        contract=ChapterContract(chapter_index=1),
+        scenes=[first, second],
+        character_states={1: {}, 2: {}},
+        style_requirements="克制",
+    )
+
+    assert llm.calls == 1
+    assert drafts is not None
+    assert [item.content for item in drafts] == [
+        "林砚找到原始证词，雨声压住他的呼吸。",
+        "他承接刚才的动作，亲手把原始证词递交给监察登记窗口。",
+    ]
+    assert "林砚亲手把原始证词递交给监察登记窗口" in llm.prompt
+
+
+def test_writer_rejects_an_incomplete_scene_sequence_without_repair_calls() -> None:
+    class IncompleteSequenceLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat_completion(self, _messages, **_kwargs) -> str:
+            self.calls += 1
+            return "<<<SCENE_1>>>\n只有第一场"
+
+    llm = IncompleteSequenceLLM()
+    second = _scene().model_copy(update={"scene_index": 2})
+
+    drafts = WriterAgent(llm).write_scene_sequence(
+        story_premise="测试",
+        contract=ChapterContract(chapter_index=1),
+        scenes=[_scene(), second],
+        character_states={1: {}, 2: {}},
+        style_requirements="",
+    )
+
+    assert drafts is None
+    assert llm.calls == 1

@@ -258,6 +258,7 @@ class ChapterGenerationReport(DomainModel):
     accepted: bool
     attempts: list[GenerationAttemptReport] = Field(default_factory=list)
     candidate_selections: list[SceneCandidateSelection] = Field(default_factory=list)
+    scene_patches: list[ScenePatch] = Field(default_factory=list)
     budget: GenerationBudgetReport | None = None
     created_at: datetime = Field(default_factory=utc_now)
 
