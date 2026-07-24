@@ -65,6 +65,7 @@ class CandidateScore(BaseModel):
 
 class JudgeDecision(BaseModel):
     winner: Literal["A", "B", "TIE"]
+    reported_winner: Literal["A", "B", "TIE"] | None = None
     scores: dict[str, CandidateScore]
     hard_failures: dict[str, list[str]] = Field(default_factory=dict)
     reason: str
@@ -270,7 +271,9 @@ def _judge(
     for _ in range(2):
         try:
             return (
-                JudgeDecision.model_validate(extract_json(last_response.content)),
+                _normalize_judge_decision(
+                    JudgeDecision.model_validate(extract_json(last_response.content))
+                ),
                 responses,
             )
         except Exception as exc:
@@ -297,11 +300,48 @@ def _judge(
         responses.append(repair)
         last_response = repair
     try:
-        return JudgeDecision.model_validate(extract_json(last_response.content)), responses
+        return (
+            _normalize_judge_decision(
+                JudgeDecision.model_validate(extract_json(last_response.content))
+            ),
+            responses,
+        )
     except Exception:
         if last_error is not None:
             raise last_error
         raise
+
+
+def _normalize_judge_decision(decision: JudgeDecision) -> JudgeDecision:
+    """Derive the winner from the judge's auditable scores and hard failures.
+
+    Real judges occasionally return ``TIE`` while their own five dimensions
+    differ by more than the declared 0.5 margin (or return a directional label
+    for a sub-margin difference). The numeric evidence is the reproducible
+    part of the protocol, so retain the reported label and deterministically
+    reconcile the decision before the swapped-order pair is resolved.
+    """
+    score_a = decision.scores.get("A")
+    score_b = decision.scores.get("B")
+    if score_a is None or score_b is None:
+        return decision.model_copy(update={"reported_winner": decision.winner})
+
+    failures_a = list(decision.hard_failures.get("A", []))
+    failures_b = list(decision.hard_failures.get("B", []))
+    if bool(failures_a) != bool(failures_b):
+        derived: Literal["A", "B", "TIE"] = "B" if failures_a else "A"
+    else:
+        difference = score_a.total - score_b.total
+        if abs(difference) < 0.5:
+            derived = "TIE"
+        else:
+            derived = "A" if difference > 0 else "B"
+    return decision.model_copy(
+        update={
+            "winner": derived,
+            "reported_winner": decision.winner,
+        }
+    )
 
 
 def resolve_pair(first: JudgeDecision, second: JudgeDecision) -> PairDecision:

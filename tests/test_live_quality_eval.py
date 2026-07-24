@@ -14,6 +14,7 @@ from evals.live_quality import (
     JudgeDecision,
     LiveCase,
     _judge_prompt,
+    _normalize_judge_decision,
     resolve_pair,
     summarize,
 )
@@ -101,6 +102,62 @@ def test_tie_and_one_directional_win_are_order_compatible() -> None:
     assert pair.resolved_winner == "tie"
     assert pair.consistent is True
     assert pair.consistency_mode == "tie_tolerant"
+
+
+def test_judge_winner_is_derived_from_its_own_score_margin() -> None:
+    treatment = CandidateScore(
+        plot_progression=8,
+        character_fidelity=9,
+        continuity=9,
+        scene_quality=9,
+        prose_quality=9,
+    )
+    baseline = CandidateScore(
+        plot_progression=8,
+        character_fidelity=8,
+        continuity=8,
+        scene_quality=8,
+        prose_quality=8,
+    )
+    reported = JudgeDecision(
+        winner="TIE",
+        scores={"A": treatment, "B": baseline},
+        hard_failures={"A": [], "B": []},
+        reason="reported tie despite a larger score gap",
+    )
+
+    normalized = _normalize_judge_decision(reported)
+
+    assert normalized.winner == "A"
+    assert normalized.reported_winner == "TIE"
+
+
+def test_judge_sub_margin_direction_is_normalized_to_tie() -> None:
+    score_a = CandidateScore(
+        plot_progression=8,
+        character_fidelity=8,
+        continuity=8,
+        scene_quality=8,
+        prose_quality=9,
+    )
+    score_b = CandidateScore(
+        plot_progression=8,
+        character_fidelity=8,
+        continuity=8,
+        scene_quality=8,
+        prose_quality=8,
+    )
+    reported = JudgeDecision(
+        winner="A",
+        scores={"A": score_a, "B": score_b},
+        hard_failures={"A": [], "B": []},
+        reason="directional label below the declared margin",
+    )
+
+    normalized = _normalize_judge_decision(reported)
+
+    assert normalized.winner == "TIE"
+    assert normalized.reported_winner == "A"
 
 
 def test_small_sample_cannot_claim_improvement() -> None:

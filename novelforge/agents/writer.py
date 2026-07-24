@@ -14,6 +14,11 @@ class WriterAgent(BaseAgent):
     """写作 Agent，负责撰写可直接发布的小说章节正文。"""
 
     name = "writer"
+    _ANCHOR_STOP_CHARACTERS = set(
+        "的了是在有和与及或但就也都而后前中上下一这那"
+        "章场景事件要求必须需要应该本不能不要不得发生出现"
+        "一个这个然后最后把被向从为以将让给能会可内外到"
+    )
 
     def write_scene(
         self,
@@ -259,7 +264,7 @@ class WriterAgent(BaseAgent):
             "每个标记必须单独占一行、按顺序且只出现一次；标记之间只能是该场景正文：\n"
             f"{markers}"
         )
-        raw = self._chat(system, user, temperature=0.35)
+        raw = self._chat(system, user, temperature=0.65)
         contents = self._parse_scene_sequence(raw, ordered)
         if contents is None:
             return None
@@ -305,12 +310,16 @@ class WriterAgent(BaseAgent):
         system = (
             "你是小说终审编辑。对完整章节做一次实质性的文稿提升，但保持场景数量、事件顺序和"
             "所有合同事实不变。只输出指定场景标记和正文，不输出 JSON、Markdown 或解释。"
-            "逐场删去解释性复述和重复意象，让每场承担不同的推进功能；强化人物的主动选择、阻力、"
-            "不可逆动作和立即可见的代价。用能参与冲突的物件、声音、空间距离和潜台词替代抽象心理总结，"
-            "并调整句长与段落节奏。相邻场景必须从上一场最后的动作或物件位置继续，姓名、称谓、时间、"
+            "把合同事项编织成因果升级，而不是依次复述清单：前一场留下的动作、物件或误判必须在下一场"
+            "改变阻力与选择。逐场删去解释性复述和重复意象，让每场承担不同的推进功能；强化人物主动性、"
+            "不可逆动作及其对身体、关系或职业处境的立即影响。选一至两个具体意象随冲突改变含义，"
+            "用能参与冲突的物件、声音、空间距离和潜台词替代抽象心理总结；保留不确定性，不替人物下"
+            "道德结论。调整句长与段落节奏，删掉可互换的天气和身体反应，避免规程、编号和读数堆砌。"
+            "相邻场景必须从上一场最后的动作或物件位置继续，姓名、称谓、时间、"
             "地点和物件不能漂移。不得增加合同之外的新人物、组织、背景事实、转折或结果。"
             "每条 must_include 的命名人物、关键物件、动作、目的地和记录载体必须保留并明确发生；"
-            "must_exclude 绝不能发生；must_end_with 必须仍是最后一场最后一段。"
+            "must_exclude 绝不能发生；must_end_with 必须仍在最后一场最后一段形成可见结果，但要融入"
+            "人物此刻的动作或感官变化，不要逐字抄成任务句。"
         )
         user = (
             "scene_sequence_refine\n"
@@ -321,7 +330,7 @@ class WriterAgent(BaseAgent):
             "每个标记单独占一行、按顺序且只出现一次；不要输出修改说明：\n"
             f"{markers}"
         )
-        raw = self._chat(system, user, temperature=0.4)
+        raw = self._chat(system, user, temperature=0.55)
         contents = self._parse_scene_sequence(raw, ordered)
         if contents is None or not self._obligation_anchors_preserved(ordered, contents):
             return None
@@ -381,12 +390,21 @@ class WriterAgent(BaseAgent):
                 ).lower()
                 if not normalized_requirement or normalized_requirement in normalized_content:
                     continue
-                tokens = list(
-                    dict.fromkeys(
-                        normalized_requirement[index : index + 2]
-                        for index in range(max(1, len(normalized_requirement) - 1))
-                    )
+                chunks = re.findall(
+                    r"[\u4e00-\u9fff]{2,}|[A-Za-z0-9_]{3,}",
+                    requirement,
                 )
+                tokens: list[str] = []
+                for chunk in chunks:
+                    if re.fullmatch(r"[\u4e00-\u9fff]+", chunk):
+                        tokens.extend(
+                            character
+                            for character in chunk
+                            if character not in cls._ANCHOR_STOP_CHARACTERS
+                        )
+                    else:
+                        tokens.append(chunk.lower())
+                tokens = list(dict.fromkeys(tokens))
                 hits = sum(token in normalized_content for token in tokens)
                 if not tokens or hits / len(tokens) < 0.35:
                     return False

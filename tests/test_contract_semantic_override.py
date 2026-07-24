@@ -81,6 +81,37 @@ def test_unified_override_evidence_must_retain_contract_anchors() -> None:
     ) is True
 
 
+def test_required_event_matches_a_three_paragraph_paraphrased_action_chain() -> None:
+    requirement = "林砚找到能证明父亲参与旧案栽赃的原始证词"
+    contract = ChapterContract(chapter_index=1, must_happen=[requirement])
+    content = (
+        "林砚撕开档案袋，里面是一份手写证词。\n\n"
+        "落款是父亲的名字，他认得那道上挑的笔锋。\n\n"
+        "证词写明父亲篡改物证，完成了旧案栽赃。"
+    )
+
+    check = ChapterContractValidator().validate_fast(content, contract)[0]
+
+    assert check.passed is True
+    assert str(check.status) == "passed"
+    assert check.paragraph_range == "段落1-3"
+
+
+def test_strict_forbidden_match_does_not_confuse_submission_with_later_withdrawal() -> None:
+    contract = ChapterContract(
+        chapter_index=1,
+        must_not_happen=["林砚在递交后撤回原始证词"],
+    )
+
+    check = ChapterContractValidator().validate_fast(
+        "林砚亲手递交原始证词，登记员把文件收进封存柜。",
+        contract,
+    )[0]
+
+    assert check.passed is True
+    assert str(check.status) == "passed"
+
+
 def test_forbidden_future_threat_is_not_mistaken_for_the_forbidden_event() -> None:
     contract = ChapterContract(chapter_index=1, must_not_happen=["敌军提前兵临城下"])
 

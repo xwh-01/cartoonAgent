@@ -15,6 +15,11 @@ from novelforge.llm.base import LLMClient
 class ChapterContractValidator:
     """Merge stable rule checks with optional LLM semantic judgments."""
 
+    _ANCHOR_STOP_CHARACTERS = set(
+        "的了是在有和与及或但就也都而后前中上下一这那"
+        "章场景事件要求必须需要应该本不能不要不得发生出现"
+        "一个这个然后最后把被向从为以将让给能会可内外到"
+    )
     _STOP_WORDS = {
         "必须",
         "需要",
@@ -636,7 +641,19 @@ class ChapterContractValidator:
         normalized_requirement = self._normalize(requirement)
         if not normalized_requirement:
             return True, "", ""
-        tokens = self._tokens(requirement)
+        # Positive semantic obligations need to survive ordinary paraphrase:
+        # an action such as “找到能证明父亲参与栽赃的证词” is usually
+        # realized across prose as “打开档案袋 / 父亲落款 / 证词写明旧案
+        # 栽赃”. Stable Han-character anchors retain those entities and facts
+        # without inflating the denominator with cross-word bigrams such as
+        # “砚找” or “明父”. Strict exclusion/knowledge checks use 0.8 coverage
+        # and deliberately keep the adjacent-bigram tokenizer, so a permitted
+        # action cannot accidentally match a longer forbidden outcome.
+        tokens = (
+            self._semantic_anchor_tokens(requirement)
+            if minimum_coverage < 0.8
+            else self._tokens(requirement)
+        )
         paragraphs = self._paragraphs(content)
         best: tuple[int, int, int, str] | None = None
         # Contract actions commonly span two adjacent prose paragraphs: one
@@ -833,6 +850,20 @@ class ChapterContractValidator:
                 tokens.extend(chunk[index : index + 2] for index in range(len(chunk) - 1))
             else:
                 tokens.append(chunk)
+        return list(dict.fromkeys(tokens))
+
+    def _semantic_anchor_tokens(self, text: str) -> list[str]:
+        chunks = re.findall(r"[\u4e00-\u9fff]{2,}|[A-Za-z0-9_]{3,}", text)
+        tokens: list[str] = []
+        for chunk in chunks:
+            if re.fullmatch(r"[\u4e00-\u9fff]+", chunk):
+                tokens.extend(
+                    character
+                    for character in chunk
+                    if character not in self._ANCHOR_STOP_CHARACTERS
+                )
+            elif chunk.lower() not in self._STOP_WORDS:
+                tokens.append(chunk.lower())
         return list(dict.fromkeys(tokens))
 
     def _normalize(self, text: str) -> str:
