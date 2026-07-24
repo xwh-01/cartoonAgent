@@ -47,6 +47,30 @@ class MockLLMClient(LLMClient):
                     "阻碍没有消失，选择立刻带来可见代价，前一场留下的动作与物件位置保持不变。"
                 )
             return "\n".join(sections)
+        if last_user.startswith("scene_sequence_expand"):
+            scenes_match = re.search(
+                r"SHORT_SCENES\n(.*?)\nOUTPUT_FORMAT",
+                last_user,
+                re.DOTALL,
+            )
+            try:
+                scenes = json.loads(scenes_match.group(1)) if scenes_match else []
+            except Exception:
+                scenes = []
+            sections = []
+            for scene in scenes:
+                content = str(scene.get("content") or "").strip()
+                target = max(1, int(scene.get("target_length") or len(content) or 1))
+                addition = (
+                    "人物没有解释结论，只让物件在动作中改变位置；阻力随之加深，"
+                    "选择的后果也在场景里变得可见。"
+                )
+                while len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", content)) < target:
+                    content += addition
+                sections.append(
+                    f"<<<SCENE_{int(scene.get('scene_index') or 1)}>>>\n{content}"
+                )
+            return "\n".join(sections)
         if last_user.startswith("scene_sequence_refine"):
             scenes_match = re.search(
                 r"ORIGINAL_SCENES\n(.*?)\nOUTPUT_FORMAT",

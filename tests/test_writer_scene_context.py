@@ -165,6 +165,7 @@ def test_writer_drafts_a_cohesive_scene_sequence_in_one_call() -> None:
 
     llm = SequenceLLM()
     first = _scene()
+    first.target_length = 20
     first.contract_obligations = [
         {
             "id": "find",
@@ -175,6 +176,7 @@ def test_writer_drafts_a_cohesive_scene_sequence_in_one_call() -> None:
     second = _scene().model_copy(
         update={
             "scene_index": 2,
+            "target_length": 30,
             "title": "递交",
             "contract_obligations": [
                 {
@@ -264,6 +266,62 @@ def test_writer_refines_all_scenes_while_preserving_contract_anchors() -> None:
 
     assert refined is not None
     assert "回执割进掌心" in refined[1].content
+
+
+def test_writer_expands_an_under_length_refinement_once() -> None:
+    class RefineThenExpandLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def chat_completion(self, messages, **_kwargs) -> str:
+            self.calls += 1
+            prompt = messages[-1]["content"]
+            if prompt.startswith("scene_sequence_expand"):
+                return (
+                    "<<<SCENE_1>>>\n"
+                    "林砚找到原始证词。雨水沿着档案袋边缘滴落，他没有解释，"
+                    "只是把父亲的签名压在掌下，又缓慢松开手指。\n"
+                    "<<<SCENE_2>>>\n"
+                    "林砚亲手把原始证词递交给监察登记窗口。登记员落笔时，"
+                    "回执的纸边割进掌心，他仍站在原处听封存门落锁。"
+                )
+            return (
+                "<<<SCENE_1>>>\n林砚找到原始证词。\n"
+                "<<<SCENE_2>>>\n林砚亲手把原始证词递交给监察登记窗口。"
+            )
+
+    first = _scene()
+    first.target_length = 40
+    first.contract_obligations = [
+        {"mode": "must_include", "requirement": "林砚找到原始证词"}
+    ]
+    second = _scene().model_copy(
+        update={
+            "scene_index": 2,
+            "target_length": 50,
+            "contract_obligations": [
+                {
+                    "mode": "must_include",
+                    "requirement": "林砚亲手把原始证词递交给监察登记窗口",
+                }
+            ],
+        }
+    )
+    llm = RefineThenExpandLLM()
+
+    refined = WriterAgent(llm).refine_scene_sequence(
+        contract=ChapterContract(chapter_index=1),
+        scenes=[first, second],
+        drafts=[
+            SceneDraft(content="林砚找到原始证词。"),
+            SceneDraft(content="林砚递交证词。"),
+        ],
+        style_requirements="克制",
+    )
+
+    assert refined is not None
+    assert llm.calls == 2
+    assert "封存门落锁" in refined[1].content
 
 
 def test_writer_discards_a_refinement_that_drops_contract_anchors() -> None:

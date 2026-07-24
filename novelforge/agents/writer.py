@@ -243,6 +243,7 @@ class WriterAgent(BaseAgent):
                 }
             )
         markers = "\n".join(f"<<<SCENE_{scene.scene_index}>>>" for scene in ordered)
+        target_total = sum(max(1, scene.target_length) for scene in ordered)
         system = (
             "你是成熟的长篇小说作者。一次写完同一章的全部场景，但必须按指定标记分隔。"
             "只输出标记和小说正文，不输出 JSON、Markdown、提纲或创作解释。"
@@ -261,6 +262,8 @@ class WriterAgent(BaseAgent):
             f"SCENE_PACKETS\n{json.dumps(packets, ensure_ascii=False, default=str)}\n"
             f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
             "OUTPUT_FORMAT\n"
+            f"全章正文合计约 {target_total} 个中文字符；每场应接近各自 target_length，"
+            "不得把必需事件压缩成摘要。\n"
             "每个标记必须单独占一行、按顺序且只出现一次；标记之间只能是该场景正文：\n"
             f"{markers}"
         )
@@ -307,6 +310,7 @@ class WriterAgent(BaseAgent):
             for scene, draft in zip(ordered, drafts, strict=True)
         ]
         markers = "\n".join(f"<<<SCENE_{scene.scene_index}>>>" for scene in ordered)
+        target_total = sum(max(1, scene.target_length) for scene in ordered)
         system = (
             "你是小说终审编辑。对完整章节做一次实质性的文稿提升，但保持场景数量、事件顺序和"
             "所有合同事实不变。只输出指定场景标记和正文，不输出 JSON、Markdown 或解释。"
@@ -327,6 +331,7 @@ class WriterAgent(BaseAgent):
             f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
             f"ORIGINAL_SCENES\n{json.dumps(sources, ensure_ascii=False, default=str)}\n"
             "OUTPUT_FORMAT\n"
+            f"全章正文合计约 {target_total} 个中文字符；深化场景而不是缩写原稿。\n"
             "每个标记单独占一行、按顺序且只出现一次；不要输出修改说明：\n"
             f"{markers}"
         )
@@ -334,6 +339,18 @@ class WriterAgent(BaseAgent):
         contents = self._parse_scene_sequence(raw, ordered)
         if contents is None or not self._obligation_anchors_preserved(ordered, contents):
             return None
+        minimum_length = max(1, int(target_total * 0.85))
+        if self._sequence_character_count(contents) < minimum_length:
+            expanded = self._expand_short_scene_sequence(
+                contract=contract,
+                scenes=ordered,
+                contents=contents,
+                style_requirements=style_requirements,
+                target_total=target_total,
+                minimum_length=minimum_length,
+            )
+            if expanded is not None:
+                contents = expanded
         return [
             SceneDraft(
                 content=content,
@@ -341,6 +358,69 @@ class WriterAgent(BaseAgent):
             )
             for draft, content in zip(drafts, contents, strict=True)
         ]
+
+    def _expand_short_scene_sequence(
+        self,
+        *,
+        contract: ChapterContract,
+        scenes: list[Beat],
+        contents: list[str],
+        style_requirements: str,
+        target_total: int,
+        minimum_length: int,
+    ) -> list[str] | None:
+        """Deepen an under-length final pass once without inventing new facts."""
+        packets = [
+            {
+                "scene_index": scene.scene_index,
+                "target_length": scene.target_length,
+                "contract_obligations": [
+                    {
+                        "mode": str(item.get("mode", "")),
+                        "requirement": str(item.get("requirement", "")).strip(),
+                    }
+                    for item in scene.contract_obligations
+                    if str(item.get("requirement", "")).strip()
+                ],
+                "content": content,
+            }
+            for scene, content in zip(scenes, contents, strict=True)
+        ]
+        markers = "\n".join(f"<<<SCENE_{scene.scene_index}>>>" for scene in scenes)
+        system = (
+            "你是小说终审编辑。当前章节事件正确但过度压缩；在不改变任何事实、人物、地点、物件、"
+            "数值、事件顺序和结局的前提下，把已有场景扩展到目标长度。只输出指定标记和小说正文。"
+            "扩展必须来自已有动作的阻力与后果、人物克制的反应、空间调度、参与冲突的声音或物件，"
+            "以及不直说结论的潜台词；不得新增专名、编号、背景故事、组织、线索、规则或结果，"
+            "不得重复同一信息或堆砌天气描写。must_include 和 must_end_with 必须继续明确发生，"
+            "must_exclude 绝不能发生。"
+        )
+        user = (
+            "scene_sequence_expand\n"
+            f"CHAPTER_CONTRACT\n{contract.model_dump_json()}\n"
+            f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
+            f"SHORT_SCENES\n{json.dumps(packets, ensure_ascii=False, default=str)}\n"
+            "OUTPUT_FORMAT\n"
+            f"全章正文合计约 {target_total} 个中文字符，且不得少于 {minimum_length} 个；"
+            "每个标记单独占一行、按顺序且只出现一次：\n"
+            f"{markers}"
+        )
+        raw = self._chat(system, user, temperature=0.5)
+        expanded = self._parse_scene_sequence(raw, scenes)
+        if (
+            expanded is None
+            or self._sequence_character_count(expanded) < minimum_length
+            or not self._obligation_anchors_preserved(scenes, expanded)
+        ):
+            return None
+        return expanded
+
+    @staticmethod
+    def _sequence_character_count(contents: list[str]) -> int:
+        return sum(
+            len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", content))
+            for content in contents
+        )
 
     @classmethod
     def _parse_scene_sequence(cls, raw: str, scenes: list[Beat]) -> list[str] | None:
