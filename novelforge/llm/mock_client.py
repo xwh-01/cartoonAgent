@@ -47,6 +47,27 @@ class MockLLMClient(LLMClient):
                     "阻碍没有消失，选择立刻带来可见代价，前一场留下的动作与物件位置保持不变。"
                 )
             return "\n".join(sections)
+        if last_user.startswith("scene_sequence_refine"):
+            scenes_match = re.search(
+                r"ORIGINAL_SCENES\n(.*?)\nOUTPUT_FORMAT",
+                last_user,
+                re.DOTALL,
+            )
+            try:
+                scenes = json.loads(scenes_match.group(1)) if scenes_match else []
+            except Exception:
+                scenes = []
+            return "\n".join(
+                (
+                    f"<<<SCENE_{int(scene.get('scene_index') or 1)}>>>\n"
+                    + str(scene.get("content") or "").replace(
+                        "人物在压力下主动推进目标",
+                        "雨声敲紧窗框，人物用一个不可撤回的动作推进目标",
+                    )
+                )
+                for scene in scenes
+                if str(scene.get("content") or "").strip()
+            )
         if '"marker": "director_plan"' in prompt:
             try:
                 payload = json.loads(messages[-1].get("content", "{}"))
@@ -289,7 +310,7 @@ class MockLLMClient(LLMClient):
                 for chunk in chunks:
                     if len(chunk) > 4 and re.fullmatch(r"[\u4e00-\u9fff]+", chunk):
                         tokens.extend(
-                            chunk[index : index + 2] for index in range(0, len(chunk) - 1, 2)
+                            chunk[index : index + 2] for index in range(len(chunk) - 1)
                         )
                     else:
                         tokens.append(chunk)

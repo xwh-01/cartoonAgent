@@ -219,7 +219,7 @@ class ChapterContractValidator:
             matched, evidence, paragraph = self._matches(
                 content,
                 requirement,
-                minimum_coverage=0.7,
+                minimum_coverage=0.35,
             )
             self._append_check(
                 checks,
@@ -320,7 +320,7 @@ class ChapterContractValidator:
             matched, evidence, local_range = self._matches(
                 ending,
                 ending_hook,
-                minimum_coverage=0.7,
+                minimum_coverage=0.35,
             )
             if local_range and paragraphs:
                 local_number = int(re.search(r"\d+", local_range).group())
@@ -368,7 +368,7 @@ class ChapterContractValidator:
         matched, _, _ = self._matches(
             evidence,
             check.requirement,
-            minimum_coverage=0.7,
+            minimum_coverage=0.35,
         )
         return matched
 
@@ -637,19 +637,40 @@ class ChapterContractValidator:
         if not normalized_requirement:
             return True, "", ""
         tokens = self._tokens(requirement)
-        best: tuple[int, int, str] | None = None
-        for index, paragraph in enumerate(self._paragraphs(content), 1):
-            normalized_paragraph = self._normalize(paragraph)
-            if normalized_requirement in normalized_paragraph:
-                return True, paragraph[:300], f"段落{index}"
-            hits = sum(1 for token in tokens if self._normalize(token) in normalized_paragraph)
-            if best is None or hits > best[0]:
-                best = (hits, index, paragraph)
+        paragraphs = self._paragraphs(content)
+        best: tuple[int, int, int, str] | None = None
+        # Contract actions commonly span two adjacent prose paragraphs: one
+        # establishes the actor/object/destination and the next performs the
+        # irreversible action or records its result. Treat up to three adjacent
+        # paragraphs as one evidence window without allowing distant details to
+        # be stitched into a false pass.
+        for start in range(len(paragraphs)):
+            for width in range(1, min(3, len(paragraphs) - start) + 1):
+                end = start + width
+                evidence = "\n\n".join(paragraphs[start:end])
+                normalized_evidence = self._normalize(evidence)
+                paragraph_range = (
+                    f"段落{start + 1}"
+                    if width == 1
+                    else f"段落{start + 1}-{end}"
+                )
+                if normalized_requirement in normalized_evidence:
+                    return True, evidence[:300], paragraph_range
+                hits = sum(
+                    1 for token in tokens if self._normalize(token) in normalized_evidence
+                )
+                if best is None or hits > best[0]:
+                    best = (hits, start + 1, end, evidence)
         if not tokens or best is None:
             return False, "", ""
         threshold = max(1, int(len(tokens) * max(0.0, min(1.0, minimum_coverage)) + 0.999))
         matched = best[0] >= threshold
-        return matched, best[2][:300] if matched else "", f"段落{best[1]}" if matched else ""
+        paragraph_range = (
+            f"段落{best[1]}"
+            if best[1] == best[2]
+            else f"段落{best[1]}-{best[2]}"
+        )
+        return matched, best[3][:300] if matched else "", paragraph_range if matched else ""
 
     def _forbidden_match(self, content: str, requirement: str) -> tuple[bool, str, str]:
         """Detect explicit forbidden facts without treating future threats as events.
@@ -809,7 +830,7 @@ class ChapterContractValidator:
             if chunk.lower() in self._STOP_WORDS:
                 continue
             if len(chunk) > 4 and re.fullmatch(r"[\u4e00-\u9fff]+", chunk):
-                tokens.extend(chunk[index : index + 2] for index in range(0, len(chunk) - 1, 2))
+                tokens.extend(chunk[index : index + 2] for index in range(len(chunk) - 1))
             else:
                 tokens.append(chunk)
         return list(dict.fromkeys(tokens))

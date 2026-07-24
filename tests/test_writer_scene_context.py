@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 from novelforge.agents.writer import WriterAgent
-from novelforge.domain import Beat, ChapterContract
+from novelforge.domain import Beat, ChapterContract, SceneDraft
 
 
 class _RecordingLLM:
@@ -225,3 +225,65 @@ def test_writer_rejects_an_incomplete_scene_sequence_without_repair_calls() -> N
 
     assert drafts is None
     assert llm.calls == 1
+
+
+def test_writer_refines_all_scenes_while_preserving_contract_anchors() -> None:
+    class RefineLLM:
+        def chat_completion(self, _messages, **_kwargs) -> str:
+            return (
+                "<<<SCENE_1>>>\n雨声里，林砚找到原始证词，纸边在指腹发潮。\n"
+                "<<<SCENE_2>>>\n林砚亲手把原始证词递交给监察登记窗口，回执割进掌心。"
+            )
+
+    first = _scene()
+    first.contract_obligations = [
+        {"mode": "must_include", "requirement": "林砚找到原始证词"}
+    ]
+    second = _scene().model_copy(
+        update={
+            "scene_index": 2,
+            "contract_obligations": [
+                {
+                    "mode": "must_include",
+                    "requirement": "林砚亲手把原始证词递交给监察登记窗口",
+                }
+            ],
+        }
+    )
+    source = [
+        SceneDraft(content="林砚找到原始证词。"),
+        SceneDraft(content="林砚递交证词。"),
+    ]
+
+    refined = WriterAgent(RefineLLM()).refine_scene_sequence(
+        contract=ChapterContract(chapter_index=1),
+        scenes=[first, second],
+        drafts=source,
+        style_requirements="克制",
+    )
+
+    assert refined is not None
+    assert "回执割进掌心" in refined[1].content
+
+
+def test_writer_discards_a_refinement_that_drops_contract_anchors() -> None:
+    class AnchorDroppingLLM:
+        def chat_completion(self, _messages, **_kwargs) -> str:
+            return "<<<SCENE_1>>>\n他想了很久，却什么也没有做。"
+
+    scene = _scene()
+    scene.contract_obligations = [
+        {
+            "mode": "must_include",
+            "requirement": "林砚亲手把原始证词递交给监察登记窗口",
+        }
+    ]
+
+    refined = WriterAgent(AnchorDroppingLLM()).refine_scene_sequence(
+        contract=ChapterContract(chapter_index=1),
+        scenes=[scene],
+        drafts=[SceneDraft(content="林砚亲手递交原始证词。")],
+        style_requirements="",
+    )
+
+    assert refined is None

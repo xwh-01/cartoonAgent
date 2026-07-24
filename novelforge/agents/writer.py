@@ -271,6 +271,68 @@ class WriterAgent(BaseAgent):
             for scene, content in zip(ordered, contents, strict=True)
         ]
 
+    def refine_scene_sequence(
+        self,
+        *,
+        contract: ChapterContract,
+        scenes: list[Beat],
+        drafts: list[SceneDraft],
+        style_requirements: str,
+    ) -> list[SceneDraft] | None:
+        """Run one bounded craft pass across the whole chapter scene sequence."""
+        ordered = sorted(scenes, key=lambda item: item.scene_index)
+        if len(ordered) != len(drafts) or not ordered:
+            return None
+        sources = [
+            {
+                "scene_index": scene.scene_index,
+                "title": scene.title,
+                "purpose": scene.purpose or scene.goal,
+                "target_length": scene.target_length,
+                "contract_obligations": [
+                    {
+                        "mode": str(item.get("mode", "")),
+                        "requirement": str(item.get("requirement", "")).strip(),
+                    }
+                    for item in scene.contract_obligations
+                    if str(item.get("requirement", "")).strip()
+                ],
+                "content": draft.content,
+            }
+            for scene, draft in zip(ordered, drafts, strict=True)
+        ]
+        markers = "\n".join(f"<<<SCENE_{scene.scene_index}>>>" for scene in ordered)
+        system = (
+            "你是小说终审编辑。对完整章节做一次实质性的文稿提升，但保持场景数量、事件顺序和"
+            "所有合同事实不变。只输出指定场景标记和正文，不输出 JSON、Markdown 或解释。"
+            "逐场删去解释性复述和重复意象，让每场承担不同的推进功能；强化人物的主动选择、阻力、"
+            "不可逆动作和立即可见的代价。用能参与冲突的物件、声音、空间距离和潜台词替代抽象心理总结，"
+            "并调整句长与段落节奏。相邻场景必须从上一场最后的动作或物件位置继续，姓名、称谓、时间、"
+            "地点和物件不能漂移。不得增加合同之外的新人物、组织、背景事实、转折或结果。"
+            "每条 must_include 的命名人物、关键物件、动作、目的地和记录载体必须保留并明确发生；"
+            "must_exclude 绝不能发生；must_end_with 必须仍是最后一场最后一段。"
+        )
+        user = (
+            "scene_sequence_refine\n"
+            f"CHAPTER_CONTRACT\n{contract.model_dump_json()}\n"
+            f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
+            f"ORIGINAL_SCENES\n{json.dumps(sources, ensure_ascii=False, default=str)}\n"
+            "OUTPUT_FORMAT\n"
+            "每个标记单独占一行、按顺序且只出现一次；不要输出修改说明：\n"
+            f"{markers}"
+        )
+        raw = self._chat(system, user, temperature=0.4)
+        contents = self._parse_scene_sequence(raw, ordered)
+        if contents is None or not self._obligation_anchors_preserved(ordered, contents):
+            return None
+        return [
+            SceneDraft(
+                content=content,
+                ending_state=draft.ending_state,
+            )
+            for draft, content in zip(drafts, contents, strict=True)
+        ]
+
     @classmethod
     def _parse_scene_sequence(cls, raw: str, scenes: list[Beat]) -> list[str] | None:
         text = cls._strip_fence(raw).strip()
@@ -294,6 +356,41 @@ class WriterAgent(BaseAgent):
             if item.strip()
         ]
         return parts if len(parts) == len(scenes) else None
+
+    @classmethod
+    def _obligation_anchors_preserved(
+        cls,
+        scenes: list[Beat],
+        contents: list[str],
+    ) -> bool:
+        for scene, content in zip(scenes, contents, strict=True):
+            normalized_content = re.sub(r"\W+", "", content, flags=re.UNICODE).lower()
+            for obligation in scene.contract_obligations:
+                if obligation.get("mode") not in {
+                    "must_include",
+                    "must_end_with",
+                    "must_show_source",
+                }:
+                    continue
+                requirement = str(obligation.get("requirement", "")).strip()
+                normalized_requirement = re.sub(
+                    r"\W+",
+                    "",
+                    requirement,
+                    flags=re.UNICODE,
+                ).lower()
+                if not normalized_requirement or normalized_requirement in normalized_content:
+                    continue
+                tokens = list(
+                    dict.fromkeys(
+                        normalized_requirement[index : index + 2]
+                        for index in range(max(1, len(normalized_requirement) - 1))
+                    )
+                )
+                hits = sum(token in normalized_content for token in tokens)
+                if not tokens or hits / len(tokens) < 0.35:
+                    return False
+        return True
 
     def _scene_draft_or_prose(self, raw: str, scene: Beat) -> SceneDraft | None:
         """Preserve usable prose when a provider misses only the JSON envelope.

@@ -101,6 +101,7 @@ class DeepSeekClient(LLMClient):
             ("generate_chapter_contract", "chapter_contract"),
             ("generate_beats", "scene_plan"),
             ("scene_sequence_draft", "scene_sequence_draft"),
+            ("scene_sequence_refine", "scene_sequence_refine"),
             ("scene_end_state_reconcile", "scene_state_reconcile"),
             ("scene_contract_repair", "scene_contract_repair"),
             ("scene_quality_patch", "scene_quality_patch"),

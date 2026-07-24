@@ -33,6 +33,7 @@ generation:
   require_continuity_pass: true
   max_generation_calls: 16
   max_generation_tokens: 42000
+  cohesive_refinement_enabled: true
   quality_search_enabled: true
   quality_search_max_scenes: 1
   quality_search_candidates: 2

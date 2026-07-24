@@ -106,6 +106,7 @@ class NovelForgeEngine:
             scene_context_builder=self.writing_context,
             obligation_compiler=self.obligation_compiler,
             editor=self.editor,
+            cohesive_refinement_enabled=self.config.generation.cohesive_refinement_enabled,
         )
 
         self.designs = DesignService()

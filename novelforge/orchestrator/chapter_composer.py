@@ -46,6 +46,7 @@ class ChapterComposer:
         scene_context_builder: Any | None = None,
         obligation_compiler: ContractObligationCompiler | None = None,
         editor: Any | None = None,
+        cohesive_refinement_enabled: bool = True,
     ) -> None:
         self.planner = planner
         self.writer = writer
@@ -53,6 +54,7 @@ class ChapterComposer:
         self.scene_context_builder = scene_context_builder
         self.obligation_compiler = obligation_compiler or ContractObligationCompiler()
         self.editor = editor
+        self.cohesive_refinement_enabled = cohesive_refinement_enabled
 
     def plan_scenes(
         self,
@@ -178,6 +180,26 @@ class ChapterComposer:
                 raise
             except Exception:
                 sequence = None
+            if (
+                sequence is not None
+                and self.cohesive_refinement_enabled
+                and contract.must_happen
+            ):
+                refine_sequence = getattr(self.writer, "refine_scene_sequence", None)
+                if callable(refine_sequence):
+                    try:
+                        refined = refine_sequence(
+                            contract=contract,
+                            scenes=ordered_scenes,
+                            drafts=sequence,
+                            style_requirements=story.style_guide,
+                        )
+                    except GenerationBudgetExceeded:
+                        raise
+                    except Exception:
+                        refined = None
+                    if refined is not None and len(refined) == len(ordered_scenes):
+                        sequence = refined
             if sequence is not None and len(sequence) == len(ordered_scenes):
                 sequence_previous_end: SceneEndState | None = None
                 for scene, draft in zip(ordered_scenes, sequence, strict=True):
