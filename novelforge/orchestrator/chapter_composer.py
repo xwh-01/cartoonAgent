@@ -200,6 +200,26 @@ class ChapterComposer:
                         refined = None
                     if refined is not None and len(refined) == len(ordered_scenes):
                         sequence = refined
+                    else:
+                        expand_short_sequence = getattr(
+                            self.writer,
+                            "expand_short_scene_sequence",
+                            None,
+                        )
+                        if callable(expand_short_sequence):
+                            try:
+                                expanded = expand_short_sequence(
+                                    contract=contract,
+                                    scenes=ordered_scenes,
+                                    drafts=sequence,
+                                    style_requirements=story.style_guide,
+                                )
+                            except GenerationBudgetExceeded:
+                                raise
+                            except Exception:
+                                expanded = None
+                            if expanded is not None and len(expanded) == len(ordered_scenes):
+                                sequence = expanded
             if sequence is not None and len(sequence) == len(ordered_scenes):
                 sequence_previous_end: SceneEndState | None = None
                 for scene, draft in zip(ordered_scenes, sequence, strict=True):

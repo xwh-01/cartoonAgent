@@ -324,6 +324,51 @@ def test_writer_expands_an_under_length_refinement_once() -> None:
     assert "封存门落锁" in refined[1].content
 
 
+def test_writer_can_expand_a_short_source_after_refinement_fallback() -> None:
+    class ExpandLLM:
+        def chat_completion(self, messages, **_kwargs) -> str:
+            assert messages[-1]["content"].startswith("scene_sequence_expand")
+            return (
+                "<<<SCENE_1>>>\n"
+                "林砚找到原始证词。雨水沿着档案袋边缘滴落，他把父亲的签名压在掌下，"
+                "听着走廊里的脚步越来越近，仍没有把纸页塞回去。\n"
+                "<<<SCENE_2>>>\n"
+                "林砚亲手把原始证词递交给监察登记窗口。登记员落笔时，回执的纸边割进掌心，"
+                "他站在原处，看着封存门一寸一寸落锁。"
+            )
+
+    first = _scene()
+    first.target_length = 40
+    first.contract_obligations = [
+        {"mode": "must_include", "requirement": "林砚找到原始证词"}
+    ]
+    second = _scene().model_copy(
+        update={
+            "scene_index": 2,
+            "target_length": 50,
+            "contract_obligations": [
+                {
+                    "mode": "must_include",
+                    "requirement": "林砚亲手把原始证词递交给监察登记窗口",
+                }
+            ],
+        }
+    )
+
+    expanded = WriterAgent(ExpandLLM()).expand_short_scene_sequence(
+        contract=ChapterContract(chapter_index=1),
+        scenes=[first, second],
+        drafts=[
+            SceneDraft(content="林砚找到原始证词。"),
+            SceneDraft(content="林砚递交证词。"),
+        ],
+        style_requirements="克制",
+    )
+
+    assert expanded is not None
+    assert "封存门一寸一寸落锁" in expanded[1].content
+
+
 def test_writer_discards_a_refinement_that_drops_contract_anchors() -> None:
     class AnchorDroppingLLM:
         def chat_completion(self, _messages, **_kwargs) -> str:

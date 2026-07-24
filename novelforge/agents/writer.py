@@ -415,6 +415,38 @@ class WriterAgent(BaseAgent):
             return None
         return expanded
 
+    def expand_short_scene_sequence(
+        self,
+        *,
+        contract: ChapterContract,
+        scenes: list[Beat],
+        drafts: list[SceneDraft],
+        style_requirements: str,
+    ) -> list[SceneDraft] | None:
+        """Expand a short source sequence after an unsafe refinement was discarded."""
+        ordered = sorted(scenes, key=lambda item: item.scene_index)
+        if len(ordered) != len(drafts) or not ordered:
+            return None
+        contents = [draft.content for draft in drafts]
+        target_total = sum(max(1, scene.target_length) for scene in ordered)
+        minimum_length = max(1, int(target_total * 0.85))
+        if self._sequence_character_count(contents) >= minimum_length:
+            return None
+        expanded = self._expand_short_scene_sequence(
+            contract=contract,
+            scenes=ordered,
+            contents=contents,
+            style_requirements=style_requirements,
+            target_total=target_total,
+            minimum_length=minimum_length,
+        )
+        if expanded is None:
+            return None
+        return [
+            SceneDraft(content=content, ending_state=draft.ending_state)
+            for draft, content in zip(drafts, expanded, strict=True)
+        ]
+
     @staticmethod
     def _sequence_character_count(contents: list[str]) -> int:
         return sum(
