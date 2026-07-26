@@ -218,6 +218,7 @@ class WriterAgent(BaseAgent):
         character_states: dict[int, dict],
         style_requirements: str,
         scene_contexts: dict[int, str] | None = None,
+        variant_focus: str = "",
     ) -> list[SceneDraft] | None:
         """Draft the complete scene sequence in one cohesion-aware prose call.
 
@@ -275,21 +276,32 @@ class WriterAgent(BaseAgent):
             "动作、目的地或记录载体；不得用泛称替代合同锚点。must_exclude 在全章都绝不能发生。"
             "must_end_with 必须成为最后场景最后一段的可见结果。"
         )
+        if variant_focus.strip():
+            system += (
+                "\nINDEPENDENT_VARIANT_FOCUS: "
+                + variant_focus.strip()
+                + "。这是独立候选，不能把场景标记写成重新开场：标记只用于数据分隔，正文应像一篇"
+                "连续章节。围绕一个贯穿全章的动作、物件或声音组织因果，不要平均分配合同条目。"
+            )
         user = (
             "scene_sequence_draft\n"
             f"STORY_PREMISE\n{story_premise}\n"
             f"CHAPTER_CONTRACT\n{contract.model_dump_json()}\n"
             f"SCENE_PACKETS\n{json.dumps(packets, ensure_ascii=False, default=str)}\n"
             f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
+            f"VARIANT_FOCUS\n{variant_focus[:500]}\n"
             "OUTPUT_FORMAT\n"
             f"全章正文合计约 {target_total} 个中文字符；每场应接近各自 target_length，"
             "不得把必需事件压缩成摘要。\n"
             "每个标记必须单独占一行、按顺序且只出现一次；标记之间只能是该场景正文：\n"
             f"{markers}"
         )
-        raw = self._chat(system, user, temperature=0.65)
+        raw = self._chat(system, user, temperature=0.8 if variant_focus.strip() else 0.65)
         contents = self._parse_scene_sequence(raw, ordered)
-        if contents is None:
+        if contents is None or (
+            variant_focus.strip()
+            and not self._obligation_anchors_preserved(ordered, contents)
+        ):
             return None
         return [
             SceneDraft(

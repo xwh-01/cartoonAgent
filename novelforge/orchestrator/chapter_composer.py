@@ -182,10 +182,58 @@ class ChapterComposer:
             except Exception:
                 sequence = None
             selection_pool: list[list[SceneDraft]] = [sequence] if sequence is not None else []
+            independent_search_complete = False
+            choose_sequence = getattr(self.writer, "select_scene_sequence_candidate", None)
             if (
                 sequence is not None
                 and self.cohesive_refinement_enabled
                 and contract.must_happen
+                and callable(choose_sequence)
+            ):
+                try:
+                    alternative = write_sequence(
+                        story_premise=story.premise,
+                        contract=contract,
+                        scenes=ordered_scenes,
+                        character_states=states_by_scene,
+                        style_requirements=story.style_guide,
+                        scene_contexts=contexts_by_scene,
+                        variant_focus=(
+                            "角色主动性、场景调度与潜台词：让每次对话改变下一步动作或距离，"
+                            "用克制的具体细节呈现代价，不增加背景事实"
+                        ),
+                    )
+                except GenerationBudgetExceeded:
+                    raise
+                except Exception:
+                    alternative = None
+                if alternative is not None and len(alternative) == len(ordered_scenes):
+                    selection_pool = self._distinct_sequence_pair(sequence, alternative)
+                    if len(selection_pool) == 2:
+                        independent_search_complete = True
+                        candidates = {
+                            self._sequence_candidate_id(item): item
+                            for item in selection_pool
+                        }
+                        try:
+                            selection = choose_sequence(
+                                contract=contract,
+                                scenes=ordered_scenes,
+                                candidates=candidates,
+                                style_requirements=story.style_guide,
+                            )
+                        except GenerationBudgetExceeded:
+                            raise
+                        except Exception:
+                            selection = None
+                        if selection is not None and selection.selected_id in candidates:
+                            sequence = candidates[selection.selected_id]
+                            candidate._candidate_selections.append(selection)
+            if (
+                sequence is not None
+                and self.cohesive_refinement_enabled
+                and contract.must_happen
+                and not independent_search_complete
             ):
                 refine_sequence = getattr(self.writer, "refine_scene_sequence", None)
                 if callable(refine_sequence):
@@ -246,7 +294,6 @@ class ChapterComposer:
                             finalized,
                         )
                         sequence = finalized
-                choose_sequence = getattr(self.writer, "select_scene_sequence_candidate", None)
                 if callable(choose_sequence) and len(selection_pool) == 2:
                     candidates = {
                         self._sequence_candidate_id(item): item for item in selection_pool

@@ -43,7 +43,13 @@ class MockLLMClient(LLMClient):
                 actions = "。".join(obligations)
                 sections.append(
                     f"<<<SCENE_{scene_index}>>>\n"
-                    f"场景{scene_index}中，人物在压力下主动推进目标。{actions}。"
+                    f"场景{scene_index}中，"
+                    + (
+                        "雨声改变了人物之间的距离，人物用一个不可撤回的动作推进目标。"
+                        if "VARIANT_FOCUS\n角色主动性" in last_user
+                        else "人物在压力下主动推进目标。"
+                    )
+                    + f"{actions}。"
                     "阻碍没有消失，选择立刻带来可见代价，前一场留下的动作与物件位置保持不变。"
                 )
             return "\n".join(sections)
