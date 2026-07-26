@@ -112,7 +112,7 @@ class MockLLMClient(LLMClient):
                 candidate_ids = json.loads(ids_match.group(1)) if ids_match else []
             except Exception:
                 candidate_ids = []
-            selected = candidate_ids[-1] if candidate_ids else "sequence-missing"
+            selected = candidate_ids[-1] if candidate_ids else "candidate_missing"
             return json.dumps(
                 {
                     "scene_index": 1,

@@ -379,13 +379,17 @@ class WriterAgent(BaseAgent):
         ordered_scenes = sorted(scenes, key=lambda item: item.scene_index)
         scene_indexes = [scene.scene_index for scene in ordered_scenes]
         target_total = sum(max(1, scene.target_length) for scene in ordered_scenes)
+        aliases = {
+            f"candidate_{index}": candidate_id
+            for index, candidate_id in enumerate(ordered_ids, start=1)
+        }
         payload: dict[str, dict[str, object]] = {}
-        for candidate_id in ordered_ids:
+        for alias, candidate_id in aliases.items():
             drafts = candidates[candidate_id]
             if len(drafts) != len(scene_indexes):
                 return None
             content = "\n\n***\n\n".join(draft.content.strip() for draft in drafts)
-            payload[candidate_id] = {
+            payload[alias] = {
                 "characters": len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", content)),
                 "content": content,
             }
@@ -404,7 +408,7 @@ class WriterAgent(BaseAgent):
             f"TARGET_CHARACTERS\n{target_total}\n"
             f"CANDIDATES\n{json.dumps(payload, ensure_ascii=False)}\n"
             f"Return scene_index={min(scene_indexes, default=1)}, "
-            f"candidate_ids={json.dumps(ordered_ids, ensure_ascii=False)}, selected_id, reason, and scores."
+            f"candidate_ids={json.dumps(list(aliases), ensure_ascii=False)}, selected_id, reason, and scores."
         )
         try:
             selection = self._chat_model(
@@ -416,14 +420,21 @@ class WriterAgent(BaseAgent):
             )
         except Exception:
             return None
-        if selection.selected_id not in candidates or any(
-            candidate_id not in selection.scores for candidate_id in ordered_ids
+        selected_id = aliases.get(selection.selected_id, selection.selected_id)
+        normalized_scores = {
+            aliases.get(candidate_id, candidate_id): score
+            for candidate_id, score in selection.scores.items()
+        }
+        if selected_id not in candidates or any(
+            candidate_id not in normalized_scores for candidate_id in ordered_ids
         ):
             return None
         return selection.model_copy(
             update={
                 "scene_index": min(scene_indexes, default=1),
                 "candidate_ids": ordered_ids,
+                "selected_id": selected_id,
+                "scores": normalized_scores,
             }
         )
 
