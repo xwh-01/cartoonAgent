@@ -251,6 +251,9 @@ class WriterAgent(BaseAgent):
             "不得重新表演已经完成的事件，不得改名、重复倒计时或让物件位置回退。"
             "人物在压力下主动选择并承担立即可见的代价；用动作、环境、声音和潜台词呈现，"
             "避免道德总结、说明书式解释和模板化收束。"
+            "可以补充当下可见的空间、感官和无专名动作细节，但不得编造资料包未提供的人名、地名、"
+            "地址、编号、精确数值、亲属经历、医疗情况、监视史、组织背景或技术规则。具体感必须来自"
+            "人物如何处理已给定物件和阻力，不能来自新增背景设定。"
             "每条 must_include 只在分配场景中完成一次，并明确写出义务里的命名人物、关键物件、"
             "动作、目的地或记录载体；不得用泛称替代合同锚点。must_exclude 在全章都绝不能发生。"
             "must_end_with 必须成为最后场景最后一段的可见结果。"
@@ -326,6 +329,8 @@ class WriterAgent(BaseAgent):
             "道德结论。调整句长与段落节奏，删掉可互换的天气和身体反应，避免规程、编号和读数堆砌。"
             "相邻场景必须从上一场最后的动作或物件位置继续，姓名、称谓、时间、"
             "地点和物件不能漂移。不得增加合同之外的新人物、组织、背景事实、转折或结果。"
+            "原稿若已擅自补入合同和场景资料未提供的地址、编号、精确数值、亲属经历、医疗情况、"
+            "监视史或技术规则，应删除或改为不新增设定的当下动作，不能因原稿已经写出就继续保留。"
             "每条 must_include 的命名人物、关键物件、动作、目的地和记录载体必须保留并明确发生；"
             "must_exclude 绝不能发生；must_end_with 必须仍在最后一场最后一段形成可见结果，但要融入"
             "人物此刻的动作或感官变化，不要逐字抄成任务句。"
@@ -394,6 +399,7 @@ class WriterAgent(BaseAgent):
         ]
         markers = "\n".join(f"<<<SCENE_{scene.scene_index}>>>" for scene in ordered)
         target_total = sum(max(1, scene.target_length) for scene in ordered)
+        maximum_length = max(target_total, round(target_total * 1.3))
         system = (
             "你是小说终稿编辑。只修正文稿中会削弱盲审质量的具体问题，不改故事事实、事件顺序、"
             "场景数量和结局。只输出指定场景标记及正文，不输出分析、JSON 或 Markdown。"
@@ -403,8 +409,10 @@ class WriterAgent(BaseAgent):
             "主角必须亲自发起并完成不可逆动作。若 must_exclude 禁止配角替主角决定，配角只能陈述"
             "冲突、期限或代价，不得命令最终动作、伸手夺取关键物件、替主角操作，或先说出主角随后"
             "照做的唯一方案；主角的选择必须由其自己的观察、停顿和动作清楚产生。"
-            "优先保留原稿中具体、新鲜、能参与冲突的细节；删掉可互换的比喻、重复身体反应、规程说明"
-            "和已经表达过的结论。不得新增原稿没有的专名、编号、亲属隐私、背景故事、技术规则或数字。"
+            "优先保留原稿中具体、新鲜、能参与冲突且有资料来源的细节；删掉可互换的比喻、重复身体"
+            "反应、规程说明和已经表达过的结论。原稿中凡是合同、场景义务和风格资料没有提供的专名、"
+            "地址、编号、精确数字、亲属隐私、医疗情况、监视史、背景故事或技术规则，都要删除或改成"
+            "不新增事实的当下动作；不能因原稿已经写出就继续保留。"
             "每条 must_include 和 must_end_with 的命名人物、物件、动作、目的地及记录载体仍须明确"
             "发生；must_exclude 绝不能发生。"
         )
@@ -414,14 +422,17 @@ class WriterAgent(BaseAgent):
             f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
             f"DRAFT_SCENES\n{json.dumps(sources, ensure_ascii=False, default=str)}\n"
             "OUTPUT_FORMAT\n"
-            f"全章正文合计不得少于 {target_total} 个中文字符。每个标记单独占一行、按顺序且只出现一次：\n"
+            f"全章正文合计须为 {target_total} 至 {maximum_length} 个中文字符。"
+            "每个标记单独占一行、按顺序且只出现一次：\n"
             f"{markers}"
         )
         raw = self._chat(system, user, temperature=0.7)
         contents = self._parse_scene_sequence(raw, ordered)
+        character_count = self._sequence_character_count(contents or [])
         if (
             contents is None
-            or self._sequence_character_count(contents) < target_total
+            or character_count < target_total
+            or character_count > maximum_length
             or not self._obligation_anchors_preserved(ordered, contents)
         ):
             return None

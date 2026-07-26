@@ -272,7 +272,7 @@ def test_writer_finalizes_sequence_with_preserved_anchors_and_length() -> None:
     class FinalizeLLM:
         def chat_completion(self, messages, **_kwargs) -> str:
             assert messages[-1]["content"].startswith("scene_sequence_finalize")
-            padding = "他没有重复刚才的问答，只让回执割进掌心，随后向前走了一步。" * 6
+            padding = "他没有重复刚才的问答，只让回执割进掌心，随后向前走了一步。" * 4
             return (
                 f"<<<SCENE_1>>>\n林砚找到原始证词。{padding}\n"
                 f"<<<SCENE_2>>>\n林砚亲手把原始证词递交给监察登记窗口。{padding}"
@@ -301,6 +301,34 @@ def test_writer_finalizes_sequence_with_preserved_anchors_and_length() -> None:
 
     assert finalized is not None
     assert "亲手把原始证词递交给监察登记窗口" in finalized[1].content
+
+
+def test_writer_rejects_an_oversized_finalization() -> None:
+    class OversizedFinalizeLLM:
+        def chat_completion(self, _messages, **_kwargs) -> str:
+            padding = "多余的背景说明和重复动作没有推进场景。" * 30
+            return f"<<<SCENE_1>>>\n林砚亲手递交原始证词。{padding}"
+
+    scene = _scene().model_copy(
+        update={
+            "target_length": 100,
+            "contract_obligations": [
+                {
+                    "mode": "must_include",
+                    "requirement": "林砚亲手递交原始证词",
+                }
+            ],
+        }
+    )
+
+    finalized = WriterAgent(OversizedFinalizeLLM()).finalize_scene_sequence(
+        contract=ChapterContract(chapter_index=1),
+        scenes=[scene],
+        drafts=[SceneDraft(content="林砚亲手递交原始证词。")],
+        style_requirements="克制",
+    )
+
+    assert finalized is None
 
 
 def test_writer_expands_an_under_length_refinement_once() -> None:
