@@ -593,3 +593,5 @@ def test_judge_prompt_treats_must_not_as_a_prohibition_not_a_requirement() -> No
     assert "绝不能判为失败" in prompt
     assert "你看不到对手、A/B 标签" in prompt
     assert "候选 A" not in prompt and "候选 B" not in prompt
+    assert "0.1 精度" in prompt
+    assert "合同完整只说明正文具备合格前提" in prompt

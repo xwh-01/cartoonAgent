@@ -107,6 +107,7 @@ class NovelForgeEngine:
             obligation_compiler=self.obligation_compiler,
             editor=self.editor,
             cohesive_refinement_enabled=self.config.generation.cohesive_refinement_enabled,
+            cohesive_candidate_search_enabled=self.config.generation.cohesive_candidate_search_enabled,
         )
 
         self.designs = DesignService()

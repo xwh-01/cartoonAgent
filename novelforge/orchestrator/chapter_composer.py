@@ -48,6 +48,7 @@ class ChapterComposer:
         obligation_compiler: ContractObligationCompiler | None = None,
         editor: Any | None = None,
         cohesive_refinement_enabled: bool = True,
+        cohesive_candidate_search_enabled: bool = False,
     ) -> None:
         self.planner = planner
         self.writer = writer
@@ -56,6 +57,7 @@ class ChapterComposer:
         self.obligation_compiler = obligation_compiler or ContractObligationCompiler()
         self.editor = editor
         self.cohesive_refinement_enabled = cohesive_refinement_enabled
+        self.cohesive_candidate_search_enabled = cohesive_candidate_search_enabled
 
     def plan_scenes(
         self,
@@ -186,7 +188,7 @@ class ChapterComposer:
             choose_sequence = getattr(self.writer, "select_scene_sequence_candidate", None)
             if (
                 sequence is not None
-                and self.cohesive_refinement_enabled
+                and self.cohesive_candidate_search_enabled
                 and contract.must_happen
                 and callable(choose_sequence)
             ):
@@ -199,8 +201,8 @@ class ChapterComposer:
                         style_requirements=story.style_guide,
                         scene_contexts=contexts_by_scene,
                         variant_focus=(
-                            "角色主动性、场景调度与潜台词：让每次对话改变下一步动作或距离，"
-                            "用克制的具体细节呈现代价，不增加背景事实"
+                            "选择与后果：强化主角亲手作出不可逆动作的过程，让阻力通过物件、"
+                            "空间距离和未说尽的对白变化显现；避免与另一份初稿重复同一意象或句式"
                         ),
                     )
                 except GenerationBudgetExceeded:
@@ -229,25 +231,6 @@ class ChapterComposer:
                         if selection is not None and selection.selected_id in candidates:
                             sequence = candidates[selection.selected_id]
                             candidate._candidate_selections.append(selection)
-                        finalize_selected = getattr(
-                            self.writer,
-                            "finalize_scene_sequence",
-                            None,
-                        )
-                        if callable(finalize_selected):
-                            try:
-                                finalized = finalize_selected(
-                                    contract=contract,
-                                    scenes=ordered_scenes,
-                                    drafts=sequence,
-                                    style_requirements=story.style_guide,
-                                )
-                            except GenerationBudgetExceeded:
-                                raise
-                            except Exception:
-                                finalized = None
-                            if finalized is not None and len(finalized) == len(ordered_scenes):
-                                sequence = finalized
             if (
                 sequence is not None
                 and self.cohesive_refinement_enabled

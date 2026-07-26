@@ -272,23 +272,6 @@ class WriterAgent(BaseAgent):
             )
         markers = "\n".join(f"<<<SCENE_{scene.scene_index}>>>" for scene in ordered)
         target_total = sum(max(1, scene.target_length) for scene in ordered)
-        rendered_packets = packets
-        if variant_focus.strip():
-            rendered_packets = [
-                {
-                    "scene_index": packet["scene_index"],
-                    "purpose": packet["purpose"],
-                    "target_length": packet["target_length"],
-                    "characters": packet["characters"],
-                    "required_events": [
-                        item["requirement"]
-                        for item in packet["contract_obligations"]
-                        if item["mode"]
-                        in {"must_include", "must_end_with", "must_show_source"}
-                    ],
-                }
-                for packet in packets
-            ]
         system = (
             "你是成熟的长篇小说作者。一次写完同一章的全部场景，但必须按指定标记分隔。"
             "只输出标记和小说正文，不输出 JSON、Markdown、提纲或创作解释。"
@@ -321,7 +304,7 @@ class WriterAgent(BaseAgent):
             "scene_sequence_draft\n"
             f"STORY_PREMISE\n{story_premise}\n"
             f"CHAPTER_CONTRACT\n{contract.model_dump_json()}\n"
-            f"SCENE_PACKETS\n{json.dumps(rendered_packets, ensure_ascii=False, default=str)}\n"
+            f"SCENE_PACKETS\n{json.dumps(packets, ensure_ascii=False, default=str)}\n"
             f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
             f"VARIANT_FOCUS\n{variant_focus[:500]}\n"
             "OUTPUT_FORMAT\n"

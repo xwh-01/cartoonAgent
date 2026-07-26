@@ -12,6 +12,7 @@ def test_repository_config_uses_bounded_cohesive_generation() -> None:
     config = load_config(config_path)
 
     assert config.generation.cohesive_refinement_enabled is False
+    assert config.generation.cohesive_candidate_search_enabled is True
 
 
 def test_engine_runs_complete_reliable_chapter_flow(tmp_path) -> None:
