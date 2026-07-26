@@ -314,7 +314,11 @@ class WriterAgent(BaseAgent):
             "在最后一个标记及其正文完成前不得结束回复：\n"
             f"{markers}"
         )
-        raw = self._chat(system, user, temperature=0.8 if variant_focus.strip() else 0.65)
+        # Use the configured direct-writing variance for the primary chapter
+        # prose as well. Contract anchors and the subsequent review provide
+        # the reliability guard; lowering this call alone made the treatment
+        # systematically flatter than the equal-temperature direct baseline.
+        raw = self._chat(system, user, temperature=0.8)
         contents = self._parse_scene_sequence(raw, ordered)
         if contents is None:
             partial = self._parse_scene_sequence_prefix(raw, ordered)
