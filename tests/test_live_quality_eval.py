@@ -75,7 +75,7 @@ def live_config() -> AppConfig:
         {
             "llm": {
                 "provider": "deepseek",
-                "model": "deepseek-chat",
+                "model": "deepseek-v4-flash",
                 "temperature": 0.8,
             }
         }

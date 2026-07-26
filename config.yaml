@@ -1,6 +1,6 @@
 llm:
   provider: mock
-  model: deepseek-chat
+  model: deepseek-v4-flash
   temperature: 0.8
   max_tokens: 4096
   base_url: https://api.deepseek.com

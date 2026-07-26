@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 class LLMConfig(BaseModel):
     provider: str = "mock"
-    model: str = "deepseek-chat"
+    model: str = "deepseek-v4-flash"
     temperature: float = Field(default=0.8, ge=0.0, le=2.0)
     max_tokens: int = Field(default=4096, ge=1)
     api_key: str = ""

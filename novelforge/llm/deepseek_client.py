@@ -27,7 +27,7 @@ class DeepSeekClient(LLMClient):
     def __init__(
         self,
         api_key: str,
-        model: str = "deepseek-chat",
+        model: str = "deepseek-v4-flash",
         base_url: str = "https://api.deepseek.com",
         timeout: float = 60.0,
         max_retries: int = 3,
@@ -56,8 +56,10 @@ class DeepSeekClient(LLMClient):
     ) -> LLMResponse:
         """Send a request and preserve provider evidence needed by live evaluations."""
         last_error: Exception | None = None
+        attempts_made = 0
         started = time.perf_counter()
         for attempt in range(1, self.max_retries + 1):
+            attempts_made = attempt
             try:
                 kwargs.setdefault("timeout", self.timeout)
                 kwargs.setdefault("temperature", self.temperature)
@@ -84,13 +86,21 @@ class DeepSeekClient(LLMClient):
                 return result
             except Exception as exc:
                 last_error = exc
-                if attempt >= self.max_retries:
+                if attempt >= self.max_retries or not self._is_retryable_error(exc):
                     break
                 time.sleep(self.retry_backoff_seconds * (2 ** (attempt - 1)))
         raise ProviderError(
-            f"DeepSeek provider call failed after {self.max_retries} attempts: {last_error}",
-            attempts=self.max_retries,
+            f"DeepSeek provider call failed after {attempts_made} attempts: {last_error}",
+            attempts=attempts_made,
         ) from last_error
+
+    @staticmethod
+    def _is_retryable_error(error: Exception) -> bool:
+        """Retry transient transport/server failures, not invalid 4xx requests."""
+        status_code = getattr(error, "status_code", None)
+        if isinstance(status_code, int) and 400 <= status_code < 500:
+            return status_code in {408, 409, 429}
+        return True
 
     @staticmethod
     def _operation(messages: list[dict[str, str]]) -> str:
