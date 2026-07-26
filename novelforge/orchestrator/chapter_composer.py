@@ -229,6 +229,25 @@ class ChapterComposer:
                         if selection is not None and selection.selected_id in candidates:
                             sequence = candidates[selection.selected_id]
                             candidate._candidate_selections.append(selection)
+                        finalize_selected = getattr(
+                            self.writer,
+                            "finalize_scene_sequence",
+                            None,
+                        )
+                        if callable(finalize_selected):
+                            try:
+                                finalized = finalize_selected(
+                                    contract=contract,
+                                    scenes=ordered_scenes,
+                                    drafts=sequence,
+                                    style_requirements=story.style_guide,
+                                )
+                            except GenerationBudgetExceeded:
+                                raise
+                            except Exception:
+                                finalized = None
+                            if finalized is not None and len(finalized) == len(ordered_scenes):
+                                sequence = finalized
             if (
                 sequence is not None
                 and self.cohesive_refinement_enabled
