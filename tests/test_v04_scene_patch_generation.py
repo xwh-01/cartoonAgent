@@ -435,7 +435,7 @@ def test_engine_skips_quality_search_without_a_cited_scene_risk(tmp_path) -> Non
         assert not outcome.candidate_selections
         assert outcome.assessments[-1].review_mode == "unified"
         assert outcome.budget is not None
-        assert outcome.budget.calls_used <= 3
+        assert outcome.budget.calls_used <= 4
         assert outcome.budget.calls_used <= outcome.budget.max_calls
     finally:
         engine.close()

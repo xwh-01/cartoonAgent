@@ -268,6 +268,41 @@ def test_writer_refines_all_scenes_while_preserving_contract_anchors() -> None:
     assert "回执割进掌心" in refined[1].content
 
 
+def test_writer_finalizes_sequence_with_preserved_anchors_and_length() -> None:
+    class FinalizeLLM:
+        def chat_completion(self, messages, **_kwargs) -> str:
+            assert messages[-1]["content"].startswith("scene_sequence_finalize")
+            padding = "他没有重复刚才的问答，只让回执割进掌心，随后向前走了一步。" * 6
+            return (
+                f"<<<SCENE_1>>>\n林砚找到原始证词。{padding}\n"
+                f"<<<SCENE_2>>>\n林砚亲手把原始证词递交给监察登记窗口。{padding}"
+            )
+
+    first = _scene().model_copy(update={"target_length": 100})
+    second = _scene().model_copy(
+        update={
+            "scene_index": 2,
+            "target_length": 100,
+            "contract_obligations": [
+                {
+                    "id": "submit",
+                    "mode": "must_include",
+                    "requirement": "林砚亲手把原始证词递交给监察登记窗口",
+                }
+            ],
+        }
+    )
+    finalized = WriterAgent(FinalizeLLM()).finalize_scene_sequence(
+        contract=ChapterContract(chapter_index=1),
+        scenes=[first, second],
+        drafts=[SceneDraft(content="旧场景一"), SceneDraft(content="旧场景二")],
+        style_requirements="克制",
+    )
+
+    assert finalized is not None
+    assert "亲手把原始证词递交给监察登记窗口" in finalized[1].content
+
+
 def test_writer_expands_an_under_length_refinement_once() -> None:
     class RefineThenExpandLLM:
         def __init__(self) -> None:

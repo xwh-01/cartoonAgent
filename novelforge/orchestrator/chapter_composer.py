@@ -220,6 +220,21 @@ class ChapterComposer:
                                 expanded = None
                             if expanded is not None and len(expanded) == len(ordered_scenes):
                                 sequence = expanded
+                finalize_sequence = getattr(self.writer, "finalize_scene_sequence", None)
+                if callable(finalize_sequence):
+                    try:
+                        finalized = finalize_sequence(
+                            contract=contract,
+                            scenes=ordered_scenes,
+                            drafts=sequence,
+                            style_requirements=story.style_guide,
+                        )
+                    except GenerationBudgetExceeded:
+                        raise
+                    except Exception:
+                        finalized = None
+                    if finalized is not None and len(finalized) == len(ordered_scenes):
+                        sequence = finalized
             if sequence is not None and len(sequence) == len(ordered_scenes):
                 sequence_previous_end: SceneEndState | None = None
                 for scene, draft in zip(ordered_scenes, sequence, strict=True):

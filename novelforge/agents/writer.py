@@ -364,6 +364,72 @@ class WriterAgent(BaseAgent):
             for draft, content in zip(drafts, contents, strict=True)
         ]
 
+    def finalize_scene_sequence(
+        self,
+        *,
+        contract: ChapterContract,
+        scenes: list[Beat],
+        drafts: list[SceneDraft],
+        style_requirements: str,
+    ) -> list[SceneDraft] | None:
+        """Run one bounded continuity-and-agency edit before the final review."""
+        ordered = sorted(scenes, key=lambda item: item.scene_index)
+        if len(ordered) != len(drafts) or not ordered:
+            return None
+        sources = [
+            {
+                "scene_index": scene.scene_index,
+                "target_length": scene.target_length,
+                "contract_obligations": [
+                    {
+                        "mode": str(item.get("mode", "")),
+                        "requirement": str(item.get("requirement", "")).strip(),
+                    }
+                    for item in scene.contract_obligations
+                    if str(item.get("requirement", "")).strip()
+                ],
+                "content": draft.content,
+            }
+            for scene, draft in zip(ordered, drafts, strict=True)
+        ]
+        markers = "\n".join(f"<<<SCENE_{scene.scene_index}>>>" for scene in ordered)
+        target_total = sum(max(1, scene.target_length) for scene in ordered)
+        system = (
+            "你是小说终稿编辑。只修正文稿中会削弱盲审质量的具体问题，不改故事事实、事件顺序、"
+            "场景数量和结局。只输出指定场景标记及正文，不输出分析、JSON 或 Markdown。"
+            "逐一核对场景接缝：后一场必须发生在前一场最后动作之后；同一句对话、同一问答、同一发现、"
+            "同一次选择或同一感官反应不得在相邻场景重演。删去复述后，用动作造成的新阻力或立即后果"
+            "补足篇幅。每个场景都必须改变下一场的处境，不能只把合同事项写完。"
+            "主角必须亲自发起并完成不可逆动作。若 must_exclude 禁止配角替主角决定，配角只能陈述"
+            "冲突、期限或代价，不得命令最终动作、伸手夺取关键物件、替主角操作，或先说出主角随后"
+            "照做的唯一方案；主角的选择必须由其自己的观察、停顿和动作清楚产生。"
+            "优先保留原稿中具体、新鲜、能参与冲突的细节；删掉可互换的比喻、重复身体反应、规程说明"
+            "和已经表达过的结论。不得新增原稿没有的专名、编号、亲属隐私、背景故事、技术规则或数字。"
+            "每条 must_include 和 must_end_with 的命名人物、物件、动作、目的地及记录载体仍须明确"
+            "发生；must_exclude 绝不能发生。"
+        )
+        user = (
+            "scene_sequence_finalize\n"
+            f"CHAPTER_CONTRACT\n{contract.model_dump_json()}\n"
+            f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
+            f"DRAFT_SCENES\n{json.dumps(sources, ensure_ascii=False, default=str)}\n"
+            "OUTPUT_FORMAT\n"
+            f"全章正文合计不得少于 {target_total} 个中文字符。每个标记单独占一行、按顺序且只出现一次：\n"
+            f"{markers}"
+        )
+        raw = self._chat(system, user, temperature=0.7)
+        contents = self._parse_scene_sequence(raw, ordered)
+        if (
+            contents is None
+            or self._sequence_character_count(contents) < target_total
+            or not self._obligation_anchors_preserved(ordered, contents)
+        ):
+            return None
+        return [
+            SceneDraft(content=content, ending_state=draft.ending_state)
+            for draft, content in zip(drafts, contents, strict=True)
+        ]
+
     def _expand_short_scene_sequence(
         self,
         *,

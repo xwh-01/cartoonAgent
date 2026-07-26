@@ -92,6 +92,20 @@ class MockLLMClient(LLMClient):
                 for scene in scenes
                 if str(scene.get("content") or "").strip()
             )
+        if last_user.startswith("scene_sequence_finalize"):
+            scenes_match = re.search(
+                r"DRAFT_SCENES\n(.*?)\nOUTPUT_FORMAT",
+                last_user,
+                re.DOTALL,
+            )
+            try:
+                scenes = json.loads(scenes_match.group(1)) if scenes_match else []
+            except Exception:
+                scenes = []
+            return "\n".join(
+                f"<<<SCENE_{int(scene.get('scene_index') or 1)}>>>\n{scene.get('content', '')}"
+                for scene in scenes
+            )
         if '"marker": "director_plan"' in prompt:
             try:
                 payload = json.loads(messages[-1].get("content", "{}"))
