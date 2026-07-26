@@ -203,6 +203,7 @@ def test_writer_drafts_a_cohesive_scene_sequence_in_one_call() -> None:
         "他承接刚才的动作，亲手把原始证词递交给监察登记窗口。",
     ]
     assert "林砚亲手把原始证词递交给监察登记窗口" in llm.prompt
+    assert "CHAPTER_CONTRACT" in llm.prompt
 
 
 def test_writer_rejects_an_incomplete_scene_sequence_without_repair_calls() -> None:
