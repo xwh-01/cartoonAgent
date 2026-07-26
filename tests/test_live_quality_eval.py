@@ -15,6 +15,7 @@ from evals.live_quality import (
     LiveCase,
     _judge_prompt,
     _normalize_judge_decision,
+    _run_metadata,
     resolve_pair,
     summarize,
 )
@@ -98,6 +99,19 @@ def live_config() -> AppConfig:
             }
         }
     )
+
+
+def test_live_metadata_records_fixed_baseline_and_judge_models() -> None:
+    config = live_config()
+
+    metadata = _run_metadata(config, "abc123")
+
+    assert metadata["model"] == "deepseek-v4-flash"
+    assert metadata["comparison"] == {
+        "baseline_model": "deepseek-v4-flash",
+        "judge_model": "deepseek-v4-flash",
+        "thinking_enabled": False,
+    }
 
 
 def test_swapped_blind_judges_resolve_treatment_without_position_bias() -> None:

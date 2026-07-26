@@ -26,6 +26,8 @@ token，质量结论为 `treatment_worse`。v0.4.1 因此必须同时改善质�
 
 - 真实评测必须在干净且已提交的 Git revision 上启动。
 - 每个 trial 保留 commit SHA、供应商、模型、温度、最大输出 token 和完整生成策略。
+- v0.4 对照组与盲审固定使用 `deepseek-v4-flash`、关闭 thinking；v0.4.1 treatment 使用
+  当前配置模型（默认 `deepseek-v4-pro`）、同样关闭 thinking。三种角色的实际模型均写入证据。
 - 恢复评测时不得更换 revision、模型或生成参数。
 - 原始 baseline、treatment、两种展示顺序的盲审、供应商调用元数据、预算、
   `ScenePatch` 与候选选择证据均保留在 trial 文件中。

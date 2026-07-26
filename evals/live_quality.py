@@ -23,11 +23,13 @@ from evals.live_fixtures import fixed_case_plan
 from novelforge.core.config import AppConfig, load_config
 from novelforge.core.utils import extract_json
 from novelforge.domain import Character
+from novelforge.llm import build_llm_client
 from novelforge.llm.base import LLMClient, LLMResponse
 from novelforge.orchestrator.engine import NovelForgeEngine
 
 CASES_DIR = Path(__file__).parent / "live_cases"
 RESULTS_DIR = Path(__file__).parent / "live_results"
+BASELINE_MODEL = "deepseek-v4-flash"
 
 
 class LiveCase(BaseModel):
@@ -149,6 +151,11 @@ def _run_metadata(config: AppConfig, git_revision: str) -> dict[str, Any]:
         "temperature": config.llm.temperature,
         "max_tokens": config.llm.max_tokens,
         "thinking_enabled": config.llm.thinking_enabled,
+        "comparison": {
+            "baseline_model": BASELINE_MODEL,
+            "judge_model": BASELINE_MODEL,
+            "thinking_enabled": False,
+        },
         "generation": config.generation.model_dump(mode="json"),
     }
 
@@ -429,6 +436,14 @@ def run_trial(
 ) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix=f"novelforge-live-{case.id}-") as temp:
         engine = NovelForgeEngine(_live_config(config, Path(temp), case.target_characters))
+        comparison_llm = build_llm_client(
+            config.llm.model_copy(
+                update={
+                    "model": BASELINE_MODEL,
+                    "thinking_enabled": False,
+                }
+            )
+        )
         try:
             engine.start_new_story(
                 premise=case.premise,
@@ -456,8 +471,8 @@ def run_trial(
             contract_data = contract.model_dump()
 
             baseline_prompt = _baseline_prompt(case, outline_data, contract_data)
-            baseline_start = len(getattr(engine.llm, "call_history", []))
-            baseline_response = engine.llm.chat_completion_result(
+            baseline_start = len(getattr(comparison_llm, "call_history", []))
+            baseline_response = comparison_llm.chat_completion_result(
                 [
                     {"role": "system", "content": "你是长篇小说作者。"},
                     {"role": "user", "content": baseline_prompt},
@@ -465,7 +480,7 @@ def run_trial(
                 temperature=config.llm.temperature,
                 max_tokens=config.llm.max_tokens,
             )
-            baseline_calls = _history_since(engine.llm, baseline_start) or [baseline_response]
+            baseline_calls = _history_since(comparison_llm, baseline_start) or [baseline_response]
             treatment_start = len(getattr(engine.llm, "call_history", []))
             treatment = engine.generation.generate(
                 engine.current_story,
@@ -477,7 +492,7 @@ def run_trial(
             treatment_text = treatment.candidate.content
 
             first, first_meta = _judge(
-                engine.llm,
+                comparison_llm,
                 case,
                 outline_data,
                 contract_data,
@@ -485,7 +500,7 @@ def run_trial(
                 treatment_text,
             )
             second, second_meta = _judge(
-                engine.llm,
+                comparison_llm,
                 case,
                 outline_data,
                 contract_data,
@@ -499,7 +514,12 @@ def run_trial(
                 baseline_disputed_failures,
                 treatment_disputed_failures,
             ) = _judge_failures(first, second)
-            history = getattr(engine.llm, "call_history", [])
+            history = [
+                *baseline_calls,
+                *treatment_calls,
+                *first_meta,
+                *second_meta,
+            ]
             return {
                 "trial": trial_index,
                 "case_id": case.id,
