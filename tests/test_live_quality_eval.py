@@ -464,6 +464,63 @@ def test_judge_repairs_one_malformed_provider_response() -> None:
     assert len(calls) == 2
 
 
+def test_judge_repairs_a_response_missing_one_candidate_score() -> None:
+    incomplete = json.dumps(
+        {
+            "winner": "TIE",
+            "scores": {
+                "A": {
+                    "plot_progression": 8,
+                    "character_fidelity": 8,
+                    "continuity": 8,
+                    "scene_quality": 8,
+                    "prose_quality": 8,
+                }
+            },
+            "hard_failures": {"A": [], "B": []},
+            "reason": "missing B",
+        }
+    )
+    complete = json.dumps(
+        {
+            "winner": "TIE",
+            "scores": {
+                label: {
+                    "plot_progression": 8,
+                    "character_fidelity": 8,
+                    "continuity": 8,
+                    "scene_quality": 8,
+                    "prose_quality": 8,
+                }
+                for label in ("A", "B")
+            },
+            "hard_failures": {"A": [], "B": []},
+            "reason": "complete",
+        }
+    )
+
+    class SequencedClient:
+        def __init__(self) -> None:
+            self.responses = iter(
+                [LLMResponse(content=incomplete), LLMResponse(content=complete)]
+            )
+
+        def chat_completion_result(self, *_args, **_kwargs) -> LLMResponse:
+            return next(self.responses)
+
+    result, calls = live_quality._judge(  # noqa: SLF001
+        SequencedClient(),
+        LiveCase(id="case", title="题目", premise="前提"),
+        {},
+        {},
+        "正文 A",
+        "正文 B",
+    )
+
+    assert result.scores.keys() == {"A", "B"}
+    assert len(calls) == 2
+
+
 def test_judge_has_a_second_bounded_repair_for_repeated_malformed_json() -> None:
     valid = json.dumps(
         {

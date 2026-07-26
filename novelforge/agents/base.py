@@ -48,6 +48,7 @@ class BaseAgent:
         **kwargs: Any,
     ) -> TModel:
         """Call, validate, then make bounded schema-only repair attempts."""
+        kwargs.setdefault("response_format", {"type": "json_object"})
         raw = self._chat(system, user, **kwargs)
         try:
             return self._parse_model(raw, model)

@@ -3,6 +3,7 @@ llm:
   model: deepseek-v4-flash
   temperature: 0.8
   max_tokens: 4096
+  thinking_enabled: false
   base_url: https://api.deepseek.com
 
 indexes:

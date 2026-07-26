@@ -34,6 +34,7 @@ class DeepSeekClient(LLMClient):
         retry_backoff_seconds: float = 1.0,
         temperature: float = 0.8,
         max_tokens: int = 4096,
+        thinking_enabled: bool = False,
     ):
         """初始化 OpenAI 客户端，校验 API Key 并设置超时与重试参数。"""
         if not api_key:
@@ -45,6 +46,7 @@ class DeepSeekClient(LLMClient):
         self.retry_backoff_seconds = max(0.0, retry_backoff_seconds)
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.thinking_enabled = thinking_enabled
         self.call_history: list[LLMResponse] = []
 
     def chat_completion(self, messages: list[dict[str, str]], **kwargs: Any) -> str:
@@ -58,6 +60,12 @@ class DeepSeekClient(LLMClient):
         last_error: Exception | None = None
         attempts_made = 0
         started = time.perf_counter()
+        extra_body = dict(kwargs.get("extra_body") or {})
+        extra_body.setdefault(
+            "thinking",
+            {"type": "enabled" if self.thinking_enabled else "disabled"},
+        )
+        kwargs["extra_body"] = extra_body
         for attempt in range(1, self.max_retries + 1):
             attempts_made = attempt
             try:

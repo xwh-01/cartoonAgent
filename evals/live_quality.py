@@ -147,6 +147,7 @@ def _run_metadata(config: AppConfig, git_revision: str) -> dict[str, Any]:
         "model": config.llm.model,
         "temperature": config.llm.temperature,
         "max_tokens": config.llm.max_tokens,
+        "thinking_enabled": config.llm.thinking_enabled,
         "generation": config.generation.model_dump(mode="json"),
     }
 
@@ -264,6 +265,7 @@ def _judge(
             {"role": "user", "content": prompt},
         ],
         temperature=0.0,
+        response_format={"type": "json_object"},
     )
     responses = [response]
     last_response = response
@@ -296,6 +298,7 @@ def _judge(
                 },
             ],
             temperature=0.0,
+            response_format={"type": "json_object"},
         )
         responses.append(repair)
         last_response = repair
@@ -324,7 +327,7 @@ def _normalize_judge_decision(decision: JudgeDecision) -> JudgeDecision:
     score_a = decision.scores.get("A")
     score_b = decision.scores.get("B")
     if score_a is None or score_b is None:
-        return decision.model_copy(update={"reported_winner": decision.winner})
+        raise ValueError("Judge scores must contain both A and B candidates.")
 
     failures_a = list(decision.hard_failures.get("A", []))
     failures_b = list(decision.hard_failures.get("B", []))

@@ -16,6 +16,7 @@ class LLMConfig(BaseModel):
     model: str = "deepseek-v4-flash"
     temperature: float = Field(default=0.8, ge=0.0, le=2.0)
     max_tokens: int = Field(default=4096, ge=1)
+    thinking_enabled: bool = False
     api_key: str = ""
     base_url: str = "https://api.deepseek.com"
     timeout: float = Field(default=60.0, gt=0)
@@ -117,6 +118,7 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
             "model": os.getenv("NOVELFORGE_LLM_MODEL"),
             "temperature": os.getenv("NOVELFORGE_LLM_TEMPERATURE"),
             "max_tokens": os.getenv("NOVELFORGE_LLM_MAX_TOKENS"),
+            "thinking_enabled": os.getenv("NOVELFORGE_LLM_THINKING_ENABLED"),
             "api_key": os.getenv("DEEPSEEK_API_KEY") or os.getenv("OPENAI_API_KEY"),
             "base_url": os.getenv("NOVELFORGE_LLM_BASE_URL"),
             "timeout": os.getenv("NOVELFORGE_LLM_TIMEOUT"),

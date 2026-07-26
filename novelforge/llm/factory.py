@@ -22,6 +22,7 @@ def build_llm_client(config: LLMConfig) -> LLMClient:
             retry_backoff_seconds=config.retry_backoff_seconds,
             temperature=config.temperature,
             max_tokens=config.max_tokens,
+            thinking_enabled=config.thinking_enabled,
         )
     if provider in {"mock", "local", "fake"}:
         return MockLLMClient()

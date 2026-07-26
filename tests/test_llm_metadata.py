@@ -45,6 +45,7 @@ def test_deepseek_uses_configured_defaults_and_preserves_usage_metadata() -> Non
     assert completions.kwargs["temperature"] == 0.35
     assert completions.kwargs["max_tokens"] == 777
     assert completions.kwargs["model"] == "deepseek-v4-flash"
+    assert completions.kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
     assert client.call_history == [result]
 
 
@@ -61,6 +62,16 @@ def test_explicit_generation_parameters_override_client_defaults() -> None:
 
     assert completions.kwargs["temperature"] == 0.1
     assert completions.kwargs["max_tokens"] == 123
+
+
+def test_deepseek_can_explicitly_enable_thinking_mode() -> None:
+    client = DeepSeekClient(api_key="test", thinking_enabled=True)
+    completions = Completions()
+    client.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+    client.chat_completion_result([{"role": "user", "content": "hello"}])
+
+    assert completions.kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
 
 
 def test_non_retryable_client_error_fails_after_one_attempt() -> None:

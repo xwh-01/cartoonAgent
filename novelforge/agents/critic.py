@@ -190,10 +190,36 @@ class CriticAgent(BaseAgent):
             "\"contract_evidence\":[{\"obligation_id\":\"id\",\"passed\":true,"
             "\"confidence\":0.7-1,\"evidence\":\"exact span\",\"paragraph_range\":\"paragraph N\"}]}"
         )
-        raw = self._chat(system, user, temperature=0.1, max_tokens=1800)
+        raw = self._chat(
+            system,
+            user,
+            temperature=0.1,
+            max_tokens=1400,
+            response_format={"type": "json_object"},
+        )
         payload = self._parse_generation_payload(raw)
         if payload is None:
-            return None
+            repair_system = (
+                "You repair a truncated or malformed generation review. Output one compact JSON object only. "
+                "Do not reassess the chapter or invent evidence. Preserve available scores and cited contract evidence."
+            )
+            repair_user = (
+                "unified_generation_review_json_repair\n"
+                "Required keys: scores with exactly logic_consistency, character_fidelity, "
+                "foreshadowing_handling, pacing, style_uniformity; continuity_passed; "
+                "continuity_risk_score; contract_evidence. Each score is 0-10.\n"
+                f"malformed_review={raw[:7000]}"
+            )
+            repaired = self._chat(
+                repair_system,
+                repair_user,
+                temperature=0.0,
+                max_tokens=1200,
+                response_format={"type": "json_object"},
+            )
+            payload = self._parse_generation_payload(repaired)
+            if payload is None:
+                return None
         bundle = UnifiedReviewBundle(
             quality=QualityReviewReport(
                 scores=payload.scores,
@@ -248,6 +274,16 @@ class CriticAgent(BaseAgent):
                 "character_risks": data.get("character_risks", []),
                 "contract_evidence": data.get("contract_evidence", []),
             }
+        scores = data.get("scores")
+        required_scores = {
+            "logic_consistency",
+            "character_fidelity",
+            "foreshadowing_handling",
+            "pacing",
+            "style_uniformity",
+        }
+        if not isinstance(scores, dict) or not required_scores.issubset(scores):
+            return None
         try:
             return GenerationReviewPayload.model_validate(data)
         except Exception:

@@ -88,6 +88,11 @@ class GenerationBudget:
             self.operations.append(response.operation)
         if self.max_tokens is not None and self.tokens_used >= self.max_tokens:
             self.exhausted_reason = self.exhausted_reason or "max_tokens"
+        if self.max_tokens is not None and self.tokens_used > self.max_tokens:
+            raise GenerationBudgetExceeded(
+                f"Generation token budget exceeded after provider usage: "
+                f"{self.tokens_used}>{self.max_tokens}."
+            )
 
     @staticmethod
     def _estimate_messages(messages: list[dict[str, str]]) -> int:

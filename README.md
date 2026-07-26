@@ -57,7 +57,12 @@ novelforge> agent 继续写第 3 章，但主角不能提前知道凶手身份
 ```dotenv
 DEEPSEEK_API_KEY=...
 NOVELFORGE_LLM_PROVIDER=deepseek
+NOVELFORGE_LLM_MODEL=deepseek-v4-flash
+NOVELFORGE_LLM_THINKING_ENABLED=false
 ```
+
+V4 默认开启 thinking；NovelForge 的小说生成与结构化验收默认显式关闭它，使温度参数生效，
+并保持调用延迟与 token 预算可控。需要思考模式时可显式设为 `true`，评测元数据会记录该值。
 
 生成可靠性由 `config.yaml` 的 `generation` 段控制：
 
