@@ -51,6 +51,7 @@ class WriterAgent(BaseAgent):
         scene_context: str = "",
         scene_obligations: list[dict] | None = None,
         previous_scene_obligations: list[dict] | None = None,
+        previous_scene_content: str = "",
         temperature: float | None = None,
         variant_focus: str = "",
     ) -> SceneDraft:
@@ -132,6 +133,13 @@ class WriterAgent(BaseAgent):
                 + "。这些禁项要求人物尚未作出最终选择。只能写身体停顿、未解压力或仍在权衡的选项；"
                 "不得写‘决定/选择/放弃/封存/播出/不按下/不再’或任何表明已选定一边的结论。"
             )
+        previous_prose_tail = previous_scene_content.strip()[-1600:]
+        if previous_prose_tail:
+            system += (
+                "\nPREVIOUS_PROSE_CONTINUITY: 前一场正文末尾是已发生的唯一事实来源。"
+                "本场必须从其最后动作、物件位置或未答完的对白继续；不得重开场景、重述已完成事件，"
+                "也不得改写其中的姓名、地点、时间或人物选择。"
+            )
         if variant_focus.strip():
             system += (
                 "\nVARIANT_FOCUS: "
@@ -186,6 +194,8 @@ class WriterAgent(BaseAgent):
                 "PREVIOUS_SCENE_OBLIGATIONS\n"
                 + json.dumps(previous_requirements, ensure_ascii=False)
                 + "\n这些义务已由前序场景处理，只能承接其后果，不得把同一事件重新演一遍。",
+                "PREVIOUS_SCENE_PROSE_TAIL\n"
+                + (previous_prose_tail or "本场是章节首场，没有前序正文。"),
                 f"STYLE_REQUIREMENTS\n{style_requirements[:500]}",
                 "FORBIDDEN_ACTIONS\n"
                 + json.dumps(
@@ -292,6 +302,8 @@ class WriterAgent(BaseAgent):
             "每条 must_include 只在分配场景中完成一次，并明确写出义务里的命名人物、关键物件、"
             "动作、目的地或记录载体；不得用泛称替代合同锚点。must_exclude 在全章都绝不能发生。"
             "must_end_with 必须成为最后场景最后一段的可见结果。"
+            "必须在同一次回复中输出所有指定标记，绝不能在任一中间场景后结束；"
+            "缺少任何标记或场景正文的回复一律无效。"
         )
         if variant_focus.strip():
             system = (
@@ -315,15 +327,29 @@ class WriterAgent(BaseAgent):
             "OUTPUT_FORMAT\n"
             f"全章正文合计约 {target_total} 个中文字符；每场应接近各自 target_length，"
             "不得把必需事件压缩成摘要。\n"
-            "每个标记必须单独占一行、按顺序且只出现一次；标记之间只能是该场景正文：\n"
+            "每个标记必须单独占一行、按顺序且只出现一次；每个标记后必须紧跟完整场景正文，"
+            "在最后一个标记及其正文完成前不得结束回复：\n"
             f"{markers}"
         )
         raw = self._chat(system, user, temperature=0.8 if variant_focus.strip() else 0.65)
         contents = self._parse_scene_sequence(raw, ordered)
-        if contents is None or (
-            variant_focus.strip()
-            and not self._obligation_anchors_preserved(ordered, contents)
-        ):
+        if contents is None:
+            partial = self._parse_scene_sequence_prefix(raw, ordered)
+            if partial is None:
+                return None
+            recovered = self._complete_scene_sequence_prefix(
+                story_premise=story_premise,
+                contract=contract,
+                scenes=ordered,
+                prefix_contents=partial,
+                character_states=character_states,
+                style_requirements=style_requirements,
+                scene_contexts=scene_contexts or {},
+            )
+            if recovered is None:
+                return None
+            return recovered
+        if variant_focus.strip() and not self._obligation_anchors_preserved(ordered, contents):
             return None
         return [
             SceneDraft(
@@ -332,6 +358,99 @@ class WriterAgent(BaseAgent):
             )
             for scene, content in zip(ordered, contents, strict=True)
         ]
+
+    @classmethod
+    def _parse_scene_sequence_prefix(
+        cls,
+        raw: str,
+        scenes: list[Beat],
+    ) -> list[str] | None:
+        """Recover a substantial, contract-anchored leading sequence prefix.
+
+        Some providers stop cleanly after the first marker despite receiving a
+        multi-scene request. Discarding that usable prose causes the composer
+        to regenerate scene one independently and lose continuity. Only a
+        sufficiently complete, ordered prefix is eligible for recovery.
+        """
+        text = cls._strip_fence(raw).strip()
+        marker = re.compile(r"(?m)^<<<SCENE_(\d+)>>>\s*$")
+        matches = list(marker.finditer(text))
+        if not matches:
+            return None
+        indexes = [int(item.group(1)) for item in matches]
+        expected = [scene.scene_index for scene in scenes]
+        if len(indexes) >= len(expected) or indexes != expected[: len(indexes)]:
+            return None
+        contents = [
+            text[item.end() : matches[position + 1].start() if position + 1 < len(matches) else None].strip()
+            for position, item in enumerate(matches)
+        ]
+        prefix_scenes = scenes[: len(contents)]
+        if not all(contents) or not cls._obligation_anchors_preserved(prefix_scenes, contents):
+            return None
+        for scene, content in zip(prefix_scenes, contents, strict=True):
+            minimum = max(120, round(max(1, scene.target_length) * 0.5))
+            characters = len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", content))
+            if characters < minimum:
+                return None
+        return contents
+
+    def _complete_scene_sequence_prefix(
+        self,
+        *,
+        story_premise: str,
+        contract: ChapterContract,
+        scenes: list[Beat],
+        prefix_contents: list[str],
+        character_states: dict[int, dict],
+        style_requirements: str,
+        scene_contexts: dict[int, str],
+    ) -> list[SceneDraft] | None:
+        """Continue an anchored partial sequence without regenerating its prefix."""
+        if not prefix_contents or len(prefix_contents) >= len(scenes):
+            return None
+        prefix_scenes = scenes[: len(prefix_contents)]
+        drafts = [
+            SceneDraft(
+                content=content,
+                ending_state=self._conservative_scene_end_state(scene),
+            )
+            for scene, content in zip(prefix_scenes, prefix_contents, strict=True)
+        ]
+        previous_end = drafts[-1].ending_state
+        previous_content = drafts[-1].content
+        completed_obligations = [
+            obligation
+            for scene in prefix_scenes
+            for obligation in scene.contract_obligations
+            if obligation.get("mode") in {"must_include", "must_end_with", "must_show_source"}
+        ]
+        for scene in scenes[len(drafts) :]:
+            try:
+                draft = self.write_scene(
+                    story_premise=story_premise,
+                    contract=contract,
+                    scene=scene,
+                    previous_scene_end_state=previous_end,
+                    character_states=character_states.get(scene.scene_index, {}),
+                    style_requirements=style_requirements,
+                    forbidden_actions=[],
+                    scene_context=scene_contexts.get(scene.scene_index, ""),
+                    scene_obligations=scene.contract_obligations,
+                    previous_scene_obligations=completed_obligations,
+                    previous_scene_content=previous_content,
+                )
+            except Exception:
+                return None
+            drafts.append(draft)
+            previous_end = draft.ending_state
+            previous_content = draft.content
+            completed_obligations.extend(
+                obligation
+                for obligation in scene.contract_obligations
+                if obligation.get("mode") in {"must_include", "must_end_with", "must_show_source"}
+            )
+        return drafts if len(drafts) == len(scenes) else None
 
     def refine_scene_sequence(
         self,

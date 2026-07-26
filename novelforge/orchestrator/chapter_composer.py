@@ -344,6 +344,7 @@ class ChapterComposer:
                 return candidate
 
         previous_end: SceneEndState | None = None
+        previous_content = ""
         completed_obligations: list[dict] = []
         # Contract exclusions are carried once, in each scene's explicit
         # HARD_EXCLUSIONS packet. Keep this list for writer-wide style and
@@ -377,6 +378,7 @@ class ChapterComposer:
                     scene_context=scene_context,
                     scene_obligations=scene.contract_obligations,
                     previous_scene_obligations=completed_obligations,
+                    previous_scene_content=previous_content,
                 )
                 polished = polish_draft(
                     story,
@@ -394,6 +396,7 @@ class ChapterComposer:
                 scene.end_state = final_end_state.model_dump()
                 scene.status = "completed"
                 previous_end = final_end_state
+                previous_content = scene.content
                 completed_obligations.extend(
                     item
                     for item in scene.contract_obligations

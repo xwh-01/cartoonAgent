@@ -229,6 +229,66 @@ def test_writer_rejects_an_incomplete_scene_sequence_without_repair_calls() -> N
     assert llm.calls == 1
 
 
+def test_writer_preserves_a_substantial_sequence_prefix_and_continues_it() -> None:
+    prefix = (
+        "林砚在雨声里找到原始证词，纸页被风吹得贴在石阶上。"
+        "他把证词压进掌心，确认署名与日期都还清楚，才转身走向监察登记窗口。"
+        "雨水顺着他的袖口往下淌，窗口里的灯仍亮着。"
+        "他没有立刻迈步，先把被雨浸软的封口压平，听见走廊尽头有人推开铁门。"
+        "证词边缘擦过掌纹，留下一道发白的湿痕，他把它护在外套下面。"
+    )
+
+    class PrefixLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.continuation_prompt = ""
+
+        def chat_completion(self, messages, **_kwargs) -> str:
+            self.calls += 1
+            prompt = messages[-1]["content"]
+            if prompt.startswith("scene_sequence_draft"):
+                return f"<<<SCENE_1>>>\n{prefix}"
+            self.continuation_prompt = prompt
+            return '{"content":"林砚承接掌心的湿纸，亲手把原始证词递交给监察登记窗口。"}'
+
+    llm = PrefixLLM()
+    first = _scene().model_copy(update={"target_length": 200})
+    first.contract_obligations = [
+        {"id": "find", "mode": "must_include", "requirement": "林砚找到原始证词"}
+    ]
+    second = _scene().model_copy(
+        update={
+            "scene_index": 2,
+            "target_length": 200,
+            "title": "递交",
+            "contract_obligations": [
+                {
+                    "id": "submit",
+                    "mode": "must_include",
+                    "requirement": "林砚亲手把原始证词递交给监察登记窗口",
+                }
+            ],
+        }
+    )
+
+    drafts = WriterAgent(llm).write_scene_sequence(
+        story_premise="真相需要付出代价。",
+        contract=ChapterContract(chapter_index=1),
+        scenes=[first, second],
+        character_states={1: {}, 2: {}},
+        style_requirements="克制",
+    )
+
+    assert drafts is not None
+    assert [draft.content for draft in drafts] == [
+        prefix,
+        "林砚承接掌心的湿纸，亲手把原始证词递交给监察登记窗口。",
+    ]
+    assert llm.calls == 2
+    assert "PREVIOUS_SCENE_PROSE_TAIL" in llm.continuation_prompt
+    assert prefix in llm.continuation_prompt
+
+
 def test_writer_refines_all_scenes_while_preserving_contract_anchors() -> None:
     class RefineLLM:
         def chat_completion(self, _messages, **_kwargs) -> str:
