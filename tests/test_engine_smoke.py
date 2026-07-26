@@ -1,7 +1,17 @@
 from __future__ import annotations
 
-from novelforge.core.config import AppConfig
+from pathlib import Path
+
+from novelforge.core.config import AppConfig, load_config
 from novelforge.orchestrator.engine import NovelForgeEngine
+
+
+def test_repository_config_uses_bounded_cohesive_generation() -> None:
+    config_path = Path(__file__).parents[1] / "config.yaml"
+
+    config = load_config(config_path)
+
+    assert config.generation.cohesive_refinement_enabled is False
 
 
 def test_engine_runs_complete_reliable_chapter_flow(tmp_path) -> None:
