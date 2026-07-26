@@ -29,6 +29,9 @@ token，质量结论为 `treatment_worse`。v0.4.1 因此必须同时改善质�
 - 恢复评测时不得更换 revision、模型或生成参数。
 - 原始 baseline、treatment、两种展示顺序的盲审、供应商调用元数据、预算、
   `ScenePatch` 与候选选择证据均保留在 trial 文件中。
+- 单次盲审先按预先声明的 0.5 分差归一化；交换顺序出现“平局 + 单向胜出”时，
+  将两个映射到 treatment 方向的实际分差取平均，并再次应用同一 0.5 门槛。
+  只有 treatment 与 baseline 各胜一次才记为顺序反转和 `uncertain`。
 - `summary.json` 只聚合原始 trial，不覆盖原始证据。
 
 ## 标准命令

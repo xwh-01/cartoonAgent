@@ -38,6 +38,24 @@ def decision(winner: str) -> JudgeDecision:
     )
 
 
+def scored_decision(winner: str, score_a: float, score_b: float) -> JudgeDecision:
+    def score(value: float) -> CandidateScore:
+        return CandidateScore(
+            plot_progression=value,
+            character_fidelity=value,
+            continuity=value,
+            scene_quality=value,
+            prose_quality=value,
+        )
+
+    return JudgeDecision(
+        winner=winner,
+        scores={"A": score(score_a), "B": score(score_b)},
+        hard_failures={"A": [], "B": []},
+        reason="scored evidence",
+    )
+
+
 def completed_trial(
     winner: str = "treatment",
     *,
@@ -101,7 +119,29 @@ def test_tie_and_one_directional_win_are_order_compatible() -> None:
 
     assert pair.resolved_winner == "tie"
     assert pair.consistent is True
-    assert pair.consistency_mode == "tie_tolerant"
+    assert pair.consistency_mode == "pooled_margin"
+
+
+def test_tie_and_strong_swapped_win_resolve_from_pooled_score_margin() -> None:
+    pair = resolve_pair(
+        scored_decision("TIE", 8.4, 8.4),
+        scored_decision("A", 9.0, 7.0),
+    )
+
+    assert pair.resolved_winner == "treatment"
+    assert pair.consistent is True
+    assert pair.consistency_mode == "pooled_margin"
+    assert pair.treatment_score_margin == 1.0
+
+
+def test_tie_and_weak_swapped_win_remain_tied_after_pooling() -> None:
+    pair = resolve_pair(
+        scored_decision("TIE", 8.4, 8.4),
+        scored_decision("A", 8.8, 8.2),
+    )
+
+    assert pair.resolved_winner == "tie"
+    assert pair.treatment_score_margin == 0.3
 
 
 def test_judge_winner_is_derived_from_its_own_score_margin() -> None:
@@ -427,7 +467,9 @@ def test_recompute_saved_summary_keeps_raw_trials_and_applies_current_protocol(t
     report = json.loads(destination.read_text(encoding="utf-8"))
 
     assert raw_path.is_file()
-    assert report["aggregation_protocol"] == "swapped_order_v2_corroborated_hard_failures"
+    assert report["aggregation_protocol"] == (
+        "swapped_order_v3_pooled_margin_corroborated_hard_failures"
+    )
     assert report["summary"]["order_consistency_rate"] == 1.0
 
 

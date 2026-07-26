@@ -78,6 +78,7 @@ class PairDecision:
     resolved_winner: str
     consistent: bool
     consistency_mode: str = "exact"
+    treatment_score_margin: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -348,7 +349,14 @@ def _normalize_judge_decision(decision: JudgeDecision) -> JudgeDecision:
 
 
 def resolve_pair(first: JudgeDecision, second: JudgeDecision) -> PairDecision:
-    """Map the swapped second decision back to treatment/baseline labels."""
+    """Map swapped decisions back to candidates and pool their score margins.
+
+    A judge-level tie means that the measured margin is below 0.5; it is not
+    missing evidence.  When the other presentation order is directional, use
+    the mean of both mapped score margins and apply the same predeclared 0.5
+    threshold.  This preserves a genuine small/tie result while allowing a
+    strong order-independent advantage to survive one exact tie.
+    """
 
     def map_winner(winner: str, treatment_label: str) -> str:
         if winner == "TIE":
@@ -357,6 +365,9 @@ def resolve_pair(first: JudgeDecision, second: JudgeDecision) -> PairDecision:
 
     first_winner = map_winner(first.winner, "B")
     second_winner = map_winner(second.winner, "A")
+    first_margin = first.scores["B"].total - first.scores["A"].total
+    second_margin = second.scores["A"].total - second.scores["B"].total
+    treatment_margin = round((first_margin + second_margin) / 2, 2)
     if first_winner == second_winner:
         return PairDecision(
             first=first_winner,
@@ -364,18 +375,26 @@ def resolve_pair(first: JudgeDecision, second: JudgeDecision) -> PairDecision:
             resolved_winner=first_winner,
             consistent=True,
             consistency_mode="exact",
+            treatment_score_margin=treatment_margin,
         )
-    # A tie is an interval (difference below the declared scoring margin), not
-    # the opposite of a small directional preference.  Treat tie+treatment and
-    # tie+baseline as order-compatible but conservatively resolve them to tie.
-    # Only treatment-vs-baseline is a true presentation-order reversal.
+    # A tie plus a directional result is order-compatible. Pool the two actual
+    # score margins instead of discarding the directional evidence. A result
+    # driven only by a one-order hard-failure claim remains a tie when the
+    # auditable scores do not corroborate a >= 0.5 pooled advantage.
     if {first_winner, second_winner} in ({"tie", "treatment"}, {"tie", "baseline"}):
+        directional = "treatment" if "treatment" in {first_winner, second_winner} else "baseline"
+        pooled_winner = "tie"
+        if treatment_margin >= 0.5 and directional == "treatment":
+            pooled_winner = "treatment"
+        elif treatment_margin <= -0.5 and directional == "baseline":
+            pooled_winner = "baseline"
         return PairDecision(
             first=first_winner,
             second=second_winner,
-            resolved_winner="tie",
+            resolved_winner=pooled_winner,
             consistent=True,
-            consistency_mode="tie_tolerant",
+            consistency_mode="pooled_margin",
+            treatment_score_margin=treatment_margin,
         )
     return PairDecision(
         first=first_winner,
@@ -383,6 +402,7 @@ def resolve_pair(first: JudgeDecision, second: JudgeDecision) -> PairDecision:
         resolved_winner="uncertain",
         consistent=False,
         consistency_mode="reversal",
+        treatment_score_margin=treatment_margin,
     )
 
 
@@ -819,7 +839,7 @@ def recompute_saved_summary(output_dir: Path) -> Path:
     report = {
         **original,
         "recomputed_at": datetime.now(UTC).isoformat(),
-        "aggregation_protocol": "swapped_order_v2_corroborated_hard_failures",
+        "aggregation_protocol": "swapped_order_v3_pooled_margin_corroborated_hard_failures",
         "raw_trial_files": [path.name for path in sorted(output_dir.glob("*-*.json"))],
         "summary": summarize(
             trials,
