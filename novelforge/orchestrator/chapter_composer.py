@@ -241,7 +241,10 @@ class ChapterComposer:
                     except Exception:
                         finalized = None
                     if finalized is not None and len(finalized) == len(ordered_scenes):
-                        selection_pool = self._distinct_sequence_pair(sequence, finalized)
+                        selection_pool = self._distinct_sequence_pair(
+                            finalize_source,
+                            finalized,
+                        )
                         sequence = finalized
                 choose_sequence = getattr(self.writer, "select_scene_sequence_candidate", None)
                 if callable(choose_sequence) and len(selection_pool) == 2:
