@@ -11,7 +11,7 @@ def test_repository_config_uses_bounded_cohesive_generation() -> None:
 
     config = load_config(config_path)
 
-    assert config.generation.cohesive_refinement_enabled is True
+    assert config.generation.cohesive_refinement_enabled is False
     assert config.generation.cohesive_candidate_search_enabled is False
 
 
