@@ -262,6 +262,23 @@ class WriterAgent(BaseAgent):
             )
         markers = "\n".join(f"<<<SCENE_{scene.scene_index}>>>" for scene in ordered)
         target_total = sum(max(1, scene.target_length) for scene in ordered)
+        rendered_packets = packets
+        if variant_focus.strip():
+            rendered_packets = [
+                {
+                    "scene_index": packet["scene_index"],
+                    "purpose": packet["purpose"],
+                    "target_length": packet["target_length"],
+                    "characters": packet["characters"],
+                    "required_events": [
+                        item["requirement"]
+                        for item in packet["contract_obligations"]
+                        if item["mode"]
+                        in {"must_include", "must_end_with", "must_show_source"}
+                    ],
+                }
+                for packet in packets
+            ]
         system = (
             "你是成熟的长篇小说作者。一次写完同一章的全部场景，但必须按指定标记分隔。"
             "只输出标记和小说正文，不输出 JSON、Markdown、提纲或创作解释。"
@@ -277,17 +294,22 @@ class WriterAgent(BaseAgent):
             "must_end_with 必须成为最后场景最后一段的可见结果。"
         )
         if variant_focus.strip():
-            system += (
-                "\nINDEPENDENT_VARIANT_FOCUS: "
+            system = (
+                "你是成熟的小说作者，要写一篇自然、连续、可直接发表的短章。只输出指定场景标记和"
+                "正文，不输出解释。标记只用于数据分隔，不能让正文重新开场或复述上一场。围绕一个"
+                "贯穿全章的动作、物件或声音组织因果，让人物自己的观察和动作产生选择及立即代价；"
+                "对话必须改变下一步动作或距离。使用克制、具体的感官细节和潜台词，不写清单、说明书、"
+                "道德总结或模板比喻。不得新增资料未提供的人名、地名、地址、编号、精确数值、亲属经历、"
+                "医疗情况、监视史、组织背景、技术规则或结局。每个 required_event 的命名人物、物件和"
+                "动作都须明确发生一次；must_exclude 绝不能发生，最后事件必须留在末段。"
+                "独立候选侧重："
                 + variant_focus.strip()
-                + "。这是独立候选，不能把场景标记写成重新开场：标记只用于数据分隔，正文应像一篇"
-                "连续章节。围绕一个贯穿全章的动作、物件或声音组织因果，不要平均分配合同条目。"
             )
         user = (
             "scene_sequence_draft\n"
             f"STORY_PREMISE\n{story_premise}\n"
             f"CHAPTER_CONTRACT\n{contract.model_dump_json()}\n"
-            f"SCENE_PACKETS\n{json.dumps(packets, ensure_ascii=False, default=str)}\n"
+            f"SCENE_PACKETS\n{json.dumps(rendered_packets, ensure_ascii=False, default=str)}\n"
             f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
             f"VARIANT_FOCUS\n{variant_focus[:500]}\n"
             "OUTPUT_FORMAT\n"
