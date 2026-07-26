@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -20,9 +21,10 @@ from novelforge.domain import (
 
 
 class _SequenceSelectionDecision(BaseModel):
-    selected_id: str
+    selected_id: Literal["candidate_1", "candidate_2"]
     reason: str
-    scores: dict[str, float] = Field(min_length=2)
+    candidate_1_score: float = Field(ge=0, le=10)
+    candidate_2_score: float = Field(ge=0, le=10)
 
 
 class WriterAgent(BaseAgent):
@@ -415,8 +417,8 @@ class WriterAgent(BaseAgent):
             f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
             f"TARGET_CHARACTERS\n{target_total}\n"
             f"CANDIDATES\n{json.dumps(payload, ensure_ascii=False)}\n"
-            f"Return selected_id as one of {json.dumps(list(aliases), ensure_ascii=False)}, "
-            "a concise reason, and 0-10 scores for both candidate IDs."
+            "Return selected_id as candidate_1 or candidate_2, a concise reason, "
+            "candidate_1_score, and candidate_2_score."
         )
         try:
             selection = self._chat_model(
@@ -430,12 +432,10 @@ class WriterAgent(BaseAgent):
             return None
         selected_id = aliases.get(selection.selected_id, selection.selected_id)
         normalized_scores = {
-            aliases.get(candidate_id, candidate_id): score
-            for candidate_id, score in selection.scores.items()
+            aliases["candidate_1"]: selection.candidate_1_score,
+            aliases["candidate_2"]: selection.candidate_2_score,
         }
-        if selected_id not in candidates or any(
-            candidate_id not in normalized_scores for candidate_id in ordered_ids
-        ):
+        if selected_id not in candidates:
             return None
         return SceneCandidateSelection(
             scene_index=min(scene_indexes, default=1),

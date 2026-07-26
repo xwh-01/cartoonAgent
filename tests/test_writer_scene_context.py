@@ -340,7 +340,8 @@ def test_writer_blind_selects_a_complete_sequence_with_auditable_scores() -> Non
                 {
                     "selected_id": "candidate_2",
                     "reason": "动作产生的后果更具体，重复更少。",
-                    "scores": {"candidate_1": 7.8, "candidate_2": 8.8},
+                    "candidate_1_score": 7.8,
+                    "candidate_2_score": 8.8,
                 },
                 ensure_ascii=False,
             )

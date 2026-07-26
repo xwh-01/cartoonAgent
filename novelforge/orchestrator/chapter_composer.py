@@ -226,11 +226,14 @@ class ChapterComposer:
                                 sequence = expanded
                 finalize_sequence = getattr(self.writer, "finalize_scene_sequence", None)
                 if callable(finalize_sequence):
+                    finalize_source = (
+                        selection_pool[0] if len(selection_pool) == 2 else sequence
+                    )
                     try:
                         finalized = finalize_sequence(
                             contract=contract,
                             scenes=ordered_scenes,
-                            drafts=sequence,
+                            drafts=finalize_source,
                             style_requirements=story.style_guide,
                         )
                     except GenerationBudgetExceeded:

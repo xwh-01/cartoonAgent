@@ -117,10 +117,8 @@ class MockLLMClient(LLMClient):
                 {
                     "selected_id": selected,
                     "reason": "候选的因果推进更紧，重复更少。",
-                    "scores": {
-                        candidate_id: 8.8 if candidate_id == selected else 8.0
-                        for candidate_id in candidate_ids
-                    },
+                    "candidate_1_score": 8.8 if selected == "candidate_1" else 8.0,
+                    "candidate_2_score": 8.8 if selected == "candidate_2" else 8.0,
                 },
                 ensure_ascii=False,
             )
