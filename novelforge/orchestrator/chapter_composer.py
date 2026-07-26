@@ -14,6 +14,7 @@ from novelforge.domain import (
     ChapterContract,
     ChapterOutline,
     ContractEvidenceLedger,
+    SceneDraft,
     SceneEndState,
     ScenePatch,
     Story,
@@ -180,6 +181,7 @@ class ChapterComposer:
                 raise
             except Exception:
                 sequence = None
+            selection_pool: list[list[SceneDraft]] = [sequence] if sequence is not None else []
             if (
                 sequence is not None
                 and self.cohesive_refinement_enabled
@@ -199,6 +201,7 @@ class ChapterComposer:
                     except Exception:
                         refined = None
                     if refined is not None and len(refined) == len(ordered_scenes):
+                        selection_pool = self._distinct_sequence_pair(sequence, refined)
                         sequence = refined
                     else:
                         expand_short_sequence = getattr(
@@ -219,6 +222,7 @@ class ChapterComposer:
                             except Exception:
                                 expanded = None
                             if expanded is not None and len(expanded) == len(ordered_scenes):
+                                selection_pool = self._distinct_sequence_pair(sequence, expanded)
                                 sequence = expanded
                 finalize_sequence = getattr(self.writer, "finalize_scene_sequence", None)
                 if callable(finalize_sequence):
@@ -234,7 +238,28 @@ class ChapterComposer:
                     except Exception:
                         finalized = None
                     if finalized is not None and len(finalized) == len(ordered_scenes):
+                        selection_pool = self._distinct_sequence_pair(sequence, finalized)
                         sequence = finalized
+                choose_sequence = getattr(self.writer, "select_scene_sequence_candidate", None)
+                if callable(choose_sequence) and len(selection_pool) == 2:
+                    candidates = {
+                        self._sequence_candidate_id(item): item for item in selection_pool
+                    }
+                    if len(candidates) == 2:
+                        try:
+                            selection = choose_sequence(
+                                contract=contract,
+                                scenes=ordered_scenes,
+                                candidates=candidates,
+                                style_requirements=story.style_guide,
+                            )
+                        except GenerationBudgetExceeded:
+                            raise
+                        except Exception:
+                            selection = None
+                        if selection is not None and selection.selected_id in candidates:
+                            sequence = candidates[selection.selected_id]
+                            candidate._candidate_selections.append(selection)
             if sequence is not None and len(sequence) == len(ordered_scenes):
                 sequence_previous_end: SceneEndState | None = None
                 for scene, draft in zip(ordered_scenes, sequence, strict=True):
@@ -541,6 +566,21 @@ class ChapterComposer:
         if any(not item.content.strip() for item in ordered):
             raise WorkflowError("Cannot merge chapter because at least one scene has no content.")
         return "\n\n***\n\n".join(item.content.strip() for item in ordered)
+
+    @staticmethod
+    def _sequence_candidate_id(sequence: list[SceneDraft]) -> str:
+        content = "\n\n***\n\n".join(item.content.strip() for item in sequence)
+        return f"sequence-{content_digest(content)[:12]}"
+
+    @classmethod
+    def _distinct_sequence_pair(
+        cls,
+        first: list[SceneDraft],
+        second: list[SceneDraft],
+    ) -> list[list[SceneDraft]]:
+        if cls._sequence_candidate_id(first) == cls._sequence_candidate_id(second):
+            return [second]
+        return [first, second]
 
     @staticmethod
     def _previous_scene_end_state(

@@ -331,25 +331,44 @@ def test_writer_rejects_an_oversized_finalization() -> None:
     assert finalized is None
 
 
-def test_writer_expands_an_under_length_refinement_once() -> None:
-    class RefineThenExpandLLM:
+def test_writer_blind_selects_a_complete_sequence_with_auditable_scores() -> None:
+    class SelectorLLM:
+        def chat_completion(self, messages, **_kwargs) -> str:
+            prompt = messages[-1]["content"]
+            assert prompt.startswith("scene_sequence_selection")
+            return json.dumps(
+                {
+                    "scene_index": 1,
+                    "candidate_ids": ["sequence-a", "sequence-b"],
+                    "selected_id": "sequence-b",
+                    "reason": "动作产生的后果更具体，重复更少。",
+                    "scores": {"sequence-a": 7.8, "sequence-b": 8.8},
+                },
+                ensure_ascii=False,
+            )
+
+    selection = WriterAgent(SelectorLLM()).select_scene_sequence_candidate(
+        contract=ChapterContract(chapter_index=1),
+        scenes=[_scene()],
+        candidates={
+            "sequence-a": [SceneDraft(content="他解释了自己的选择。")],
+            "sequence-b": [SceneDraft(content="回执割进掌心，他仍没有收手。")],
+        },
+        style_requirements="克制",
+    )
+
+    assert selection is not None
+    assert selection.selected_id == "sequence-b"
+    assert selection.scores["sequence-b"] == 8.8
+
+
+def test_writer_leaves_under_length_refinement_for_bounded_finalization() -> None:
+    class RefineLLM:
         def __init__(self) -> None:
             self.calls = 0
 
         def chat_completion(self, messages, **_kwargs) -> str:
             self.calls += 1
-            prompt = messages[-1]["content"]
-            if prompt.startswith("scene_sequence_expand"):
-                return (
-                        "<<<SCENE_1>>>\n"
-                        "林砚找到原始证词。雨水沿着档案袋边缘滴落，他没有解释，"
-                        "只是把父亲的签名压在掌下，又缓慢松开手指。"
-                        "走廊里的脚步逼近，他仍把证词留在灯下。\n"
-                        "<<<SCENE_2>>>\n"
-                        "林砚亲手把原始证词递交给监察登记窗口。登记员落笔时，"
-                        "回执的纸边割进掌心，他仍站在原处听封存门落锁。"
-                        "登记簿合上后，他也没有把手收回。"
-                )
             return (
                 "<<<SCENE_1>>>\n林砚找到原始证词。\n"
                 "<<<SCENE_2>>>\n林砚亲手把原始证词递交给监察登记窗口。"
@@ -372,7 +391,7 @@ def test_writer_expands_an_under_length_refinement_once() -> None:
             ],
         }
     )
-    llm = RefineThenExpandLLM()
+    llm = RefineLLM()
 
     refined = WriterAgent(llm).refine_scene_sequence(
         contract=ChapterContract(chapter_index=1),
@@ -385,8 +404,8 @@ def test_writer_expands_an_under_length_refinement_once() -> None:
     )
 
     assert refined is not None
-    assert llm.calls == 2
-    assert "封存门落锁" in refined[1].content
+    assert llm.calls == 1
+    assert refined[1].content.endswith("监察登记窗口。")
 
 
 def test_writer_can_expand_a_short_source_after_refinement_fallback() -> None:

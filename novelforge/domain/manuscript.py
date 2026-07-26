@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, ClassVar
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from novelforge.domain.common import DomainModel, content_digest, utc_now
 
@@ -145,6 +145,7 @@ class Chapter(DomainModel):
     summary: str = ""
     beats: list[Beat] = Field(default_factory=list)
     history: list[ChapterVersion] = Field(default_factory=list)
+    _candidate_selections: list[Any] = PrivateAttr(default_factory=list)
 
     SCENE_SEPARATOR: ClassVar[str] = "\n\n***\n\n"
 

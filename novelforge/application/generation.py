@@ -814,7 +814,9 @@ class ChapterGenerationPipeline:
         evaluation_context = context or self.context.build(candidate.index, source)
         working_candidate = candidate.model_copy(deep=True)
         assessments: list[ChapterAssessment] = []
-        selections: list[SceneCandidateSelection] = []
+        selections: list[SceneCandidateSelection] = list(
+            getattr(candidate, "_candidate_selections", [])
+        )
         applied_patches: list[ScenePatch] = []
         incremental_prior: ChapterAssessment | None = None
         incremental_changed: tuple[int, ...] = ()

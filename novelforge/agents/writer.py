@@ -7,7 +7,14 @@ import re
 
 from novelforge.agents.base import BaseAgent
 from novelforge.core.utils import extract_json
-from novelforge.domain import Beat, ChapterContract, ChapterOutline, SceneDraft, SceneEndState
+from novelforge.domain import (
+    Beat,
+    ChapterContract,
+    ChapterOutline,
+    SceneCandidateSelection,
+    SceneDraft,
+    SceneEndState,
+)
 
 
 class WriterAgent(BaseAgent):
@@ -349,18 +356,6 @@ class WriterAgent(BaseAgent):
         contents = self._parse_scene_sequence(raw, ordered)
         if contents is None or not self._obligation_anchors_preserved(ordered, contents):
             return None
-        minimum_length = max(1, target_total)
-        if self._sequence_character_count(contents) < minimum_length:
-            expanded = self._expand_short_scene_sequence(
-                contract=contract,
-                scenes=ordered,
-                contents=contents,
-                style_requirements=style_requirements,
-                target_total=target_total,
-                minimum_length=minimum_length,
-            )
-            if expanded is not None:
-                contents = expanded
         return [
             SceneDraft(
                 content=content,
@@ -368,6 +363,69 @@ class WriterAgent(BaseAgent):
             )
             for draft, content in zip(drafts, contents, strict=True)
         ]
+
+    def select_scene_sequence_candidate(
+        self,
+        *,
+        contract: ChapterContract,
+        scenes: list[Beat],
+        candidates: dict[str, list[SceneDraft]],
+        style_requirements: str,
+    ) -> SceneCandidateSelection | None:
+        """Blind-select one complete prose sequence from two hard-anchored candidates."""
+        if len(candidates) < 2:
+            return None
+        ordered_ids = sorted(candidates)
+        ordered_scenes = sorted(scenes, key=lambda item: item.scene_index)
+        scene_indexes = [scene.scene_index for scene in ordered_scenes]
+        target_total = sum(max(1, scene.target_length) for scene in ordered_scenes)
+        payload: dict[str, dict[str, object]] = {}
+        for candidate_id in ordered_ids:
+            drafts = candidates[candidate_id]
+            if len(drafts) != len(scene_indexes):
+                return None
+            content = "\n\n***\n\n".join(draft.content.strip() for draft in drafts)
+            payload[candidate_id] = {
+                "characters": len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", content)),
+                "content": content,
+            }
+        system = (
+            "你是无来源偏好的小说终稿选择器。候选编号是内容哈希，顺序随机；不得猜测哪个是初稿或"
+            "改写稿。先逐条检查合同，再按情节推进、人物可信度、连续性、场景质感和语言质感各自独立"
+            "评分。优先选择因果更紧、主角行动归属更清楚、少重复、少无来源背景、结尾代价更可见的版本。"
+            "明显低于目标字符数的摘要稿要扣分，但不要因为篇幅更长、排在前面或细节数字更多而加分。"
+            "硬约束失败的候选不得入选。"
+            "只输出符合给定 schema 的 JSON。"
+        )
+        user = (
+            "scene_sequence_selection\n"
+            f"CHAPTER_CONTRACT\n{contract.model_dump_json()}\n"
+            f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
+            f"TARGET_CHARACTERS\n{target_total}\n"
+            f"CANDIDATES\n{json.dumps(payload, ensure_ascii=False)}\n"
+            f"Return scene_index={min(scene_indexes, default=1)}, "
+            f"candidate_ids={json.dumps(ordered_ids, ensure_ascii=False)}, selected_id, reason, and scores."
+        )
+        try:
+            selection = self._chat_model(
+                system,
+                user,
+                SceneCandidateSelection,
+                temperature=0.1,
+                max_tokens=500,
+            )
+        except Exception:
+            return None
+        if selection.selected_id not in candidates or any(
+            candidate_id not in selection.scores for candidate_id in ordered_ids
+        ):
+            return None
+        return selection.model_copy(
+            update={
+                "scene_index": min(scene_indexes, default=1),
+                "candidate_ids": ordered_ids,
+            }
+        )
 
     def finalize_scene_sequence(
         self,

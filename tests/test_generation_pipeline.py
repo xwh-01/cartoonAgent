@@ -20,6 +20,7 @@ from novelforge.domain import (
     QualityReviewReport,
     QualityScores,
     RevisionIssue,
+    SceneCandidateSelection,
     SceneObligation,
     UnifiedReviewBundle,
 )
@@ -98,6 +99,29 @@ def test_pipeline_repairs_then_accepts_without_mutating_story(planned_story) -> 
     ]
     assert outcome.candidate.content == "fixed draft"
     assert planned_story.model_dump_json() == original
+
+
+def test_pipeline_preserves_composer_candidate_selection_evidence(planned_story) -> None:
+    candidate = Chapter(index=1, title="The Choice", content="fixed draft")
+    candidate._candidate_selections.append(
+        SceneCandidateSelection(
+            scene_index=1,
+            candidate_ids=["sequence-a", "sequence-b"],
+            selected_id="sequence-b",
+            reason="stronger causal action",
+            scores={"sequence-a": 7.8, "sequence-b": 8.8},
+        )
+    )
+
+    outcome = pipeline(Editor("unused")).gate(
+        planned_story,
+        planned_story.get_outline(1),
+        planned_story.design.chapter_contracts[1],
+        candidate,
+    )
+
+    assert outcome.accepted is True
+    assert outcome.candidate_selections[0].selected_id == "sequence-b"
 
 
 def test_pipeline_marks_unrepairable_candidate_rejected(planned_story) -> None:

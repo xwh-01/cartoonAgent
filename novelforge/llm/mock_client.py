@@ -106,6 +106,26 @@ class MockLLMClient(LLMClient):
                 f"<<<SCENE_{int(scene.get('scene_index') or 1)}>>>\n{scene.get('content', '')}"
                 for scene in scenes
             )
+        if last_user.startswith("scene_sequence_selection"):
+            ids_match = re.search(r"Return candidate_ids=(\[.*?\])", last_user)
+            try:
+                candidate_ids = json.loads(ids_match.group(1)) if ids_match else []
+            except Exception:
+                candidate_ids = []
+            selected = candidate_ids[-1] if candidate_ids else "sequence-missing"
+            return json.dumps(
+                {
+                    "scene_index": 1,
+                    "candidate_ids": candidate_ids,
+                    "selected_id": selected,
+                    "reason": "候选的因果推进更紧，重复更少。",
+                    "scores": {
+                        candidate_id: 8.8 if candidate_id == selected else 8.0
+                        for candidate_id in candidate_ids
+                    },
+                },
+                ensure_ascii=False,
+            )
         if '"marker": "director_plan"' in prompt:
             try:
                 payload = json.loads(messages[-1].get("content", "{}"))
