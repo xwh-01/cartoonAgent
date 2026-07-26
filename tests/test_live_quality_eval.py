@@ -111,6 +111,7 @@ def test_live_metadata_records_fixed_baseline_and_judge_models() -> None:
         "baseline_model": "deepseek-v4-flash",
         "judge_model": "deepseek-v4-flash",
         "thinking_enabled": False,
+        "judge_protocol": "swapped_order_v4_isolated_absolute_scores",
     }
 
 
@@ -481,34 +482,65 @@ def test_recompute_saved_summary_keeps_raw_trials_and_applies_current_protocol(t
     report = json.loads(destination.read_text(encoding="utf-8"))
 
     assert raw_path.is_file()
-    assert report["aggregation_protocol"] == (
-        "swapped_order_v3_pooled_margin_corroborated_hard_failures"
-    )
+    assert report["aggregation_protocol"] == "swapped_order_v4_isolated_absolute_scores"
     assert report["summary"]["order_consistency_rate"] == 1.0
 
 
-def test_judge_repairs_one_malformed_provider_response() -> None:
-    valid = json.dumps(
+def assessment(score: float = 8) -> str:
+    return json.dumps(
         {
-            "winner": "A",
             "scores": {
-                "A": {"plot_progression": 8, "character_fidelity": 8, "continuity": 8, "scene_quality": 8, "prose_quality": 8},
-                "B": {"plot_progression": 7, "character_fidelity": 7, "continuity": 7, "scene_quality": 7, "prose_quality": 7},
+                "plot_progression": score,
+                "character_fidelity": score,
+                "continuity": score,
+                "scene_quality": score,
+                "prose_quality": score,
             },
-            "hard_failures": {"A": [], "B": []},
-            "reason": "evidence",
+            "hard_failures": [],
+            "reason": "candidate evidence",
         }
     )
 
+
+def test_single_candidate_judge_repairs_one_malformed_provider_response() -> None:
+    valid = assessment()
+
     class SequencedClient:
         def __init__(self) -> None:
-            self.responses = iter([LLMResponse(content='{"winner":"A"'), LLMResponse(content=valid)])
+            self.responses = iter(
+                [LLMResponse(content='{"scores":'), LLMResponse(content=valid)]
+            )
 
         def chat_completion_result(self, *_args, **_kwargs) -> LLMResponse:
             return next(self.responses)
 
-    result, calls = live_quality._judge(  # noqa: SLF001 - verifies evaluator recovery boundary
+    result, calls = live_quality._judge_candidate(  # noqa: SLF001
         SequencedClient(),
+        LiveCase(id="case", title="题目", premise="前提"),
+        {},
+        {},
+        "正文",
+    )
+
+    assert result.scores.total == 8
+    assert len(calls) == 2
+
+
+def test_pair_judge_assesses_each_candidate_without_rival_or_position_label() -> None:
+    class SequencedClient:
+        def __init__(self) -> None:
+            self.responses = iter(
+                [LLMResponse(content=assessment(8)), LLMResponse(content=assessment(7))]
+            )
+            self.prompts: list[str] = []
+
+        def chat_completion_result(self, messages, **_kwargs) -> LLMResponse:
+            self.prompts.append(messages[-1]["content"])
+            return next(self.responses)
+
+    client = SequencedClient()
+    result, calls = live_quality._judge(  # noqa: SLF001 - verifies evaluator recovery boundary
+        client,
         LiveCase(id="case", title="题目", premise="前提"),
         {},
         {},
@@ -518,107 +550,34 @@ def test_judge_repairs_one_malformed_provider_response() -> None:
 
     assert result.winner == "A"
     assert len(calls) == 2
+    assert "正文 A" in client.prompts[0] and "正文 B" not in client.prompts[0]
+    assert "正文 B" in client.prompts[1] and "正文 A" not in client.prompts[1]
+    assert all("候选 A" not in prompt and "候选 B" not in prompt for prompt in client.prompts)
 
 
-def test_judge_repairs_a_response_missing_one_candidate_score() -> None:
-    incomplete = json.dumps(
-        {
-            "winner": "TIE",
-            "scores": {
-                "A": {
-                    "plot_progression": 8,
-                    "character_fidelity": 8,
-                    "continuity": 8,
-                    "scene_quality": 8,
-                    "prose_quality": 8,
-                }
-            },
-            "hard_failures": {"A": [], "B": []},
-            "reason": "missing B",
-        }
-    )
-    complete = json.dumps(
-        {
-            "winner": "TIE",
-            "scores": {
-                label: {
-                    "plot_progression": 8,
-                    "character_fidelity": 8,
-                    "continuity": 8,
-                    "scene_quality": 8,
-                    "prose_quality": 8,
-                }
-                for label in ("A", "B")
-            },
-            "hard_failures": {"A": [], "B": []},
-            "reason": "complete",
-        }
-    )
-
-    class SequencedClient:
-        def __init__(self) -> None:
-            self.responses = iter(
-                [LLMResponse(content=incomplete), LLMResponse(content=complete)]
-            )
-
-        def chat_completion_result(self, *_args, **_kwargs) -> LLMResponse:
-            return next(self.responses)
-
-    result, calls = live_quality._judge(  # noqa: SLF001
-        SequencedClient(),
-        LiveCase(id="case", title="题目", premise="前提"),
-        {},
-        {},
-        "正文 A",
-        "正文 B",
-    )
-
-    assert result.scores.keys() == {"A", "B"}
-    assert len(calls) == 2
-
-
-def test_judge_has_a_second_bounded_repair_for_repeated_malformed_json() -> None:
-    valid = json.dumps(
-        {
-            "winner": "TIE",
-            "scores": {
-                label: {
-                    "plot_progression": 8,
-                    "character_fidelity": 8,
-                    "continuity": 8,
-                    "scene_quality": 8,
-                    "prose_quality": 8,
-                }
-                for label in ("A", "B")
-            },
-            "hard_failures": {"A": [], "B": []},
-            "reason": "evidence",
-        }
-    )
-
+def test_single_candidate_judge_has_a_second_bounded_repair() -> None:
     class SequencedClient:
         def __init__(self) -> None:
             self.responses = iter(
                 [
-                    LLMResponse(content='{"winner":"A"'),
-                    LLMResponse(content='{"winner":"TIE","scores":'),
-                    LLMResponse(content=valid),
+                    LLMResponse(content='{"scores":'),
+                    LLMResponse(content='{"scores":{"plot_progression":8}'),
+                    LLMResponse(content=assessment()),
                 ]
             )
 
         def chat_completion_result(self, *_args, **_kwargs) -> LLMResponse:
             return next(self.responses)
 
-    result, calls = live_quality._judge(  # noqa: SLF001
+    result, calls = live_quality._judge_candidate(  # noqa: SLF001
         SequencedClient(),
         LiveCase(id="case", title="题目", premise="前提"),
         {},
         {},
-        "正文 A",
-        "正文 B",
+        "正文",
     )
 
-    assert result.winner == "TIE"
+    assert result.scores.total == 8
     assert len(calls) == 3
 
 
@@ -627,11 +586,10 @@ def test_judge_prompt_treats_must_not_as_a_prohibition_not_a_requirement() -> No
         LiveCase(id="case", title="题目", premise="前提"),
         {},
         {"must_happen": ["发生事件"], "must_not_happen": ["禁止事件"]},
-        "正文 A",
-        "正文 B",
+        "正文",
     )
 
     assert "must_not_happen 被写出才是失败" in prompt
     assert "绝不能判为失败" in prompt
-    assert "排列顺序是随机的" in prompt
-    assert "平均分差小于 0.5 必须返回 TIE" in prompt
+    assert "你看不到对手、A/B 标签" in prompt
+    assert "候选 A" not in prompt and "候选 B" not in prompt

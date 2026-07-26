@@ -29,9 +29,11 @@ token，质量结论为 `treatment_worse`。v0.4.1 因此必须同时改善质�
 - v0.4 对照组与盲审固定使用 `deepseek-v4-flash`、关闭 thinking；v0.4.1 treatment 使用
   当前配置模型（默认 `deepseek-v4-pro`）、同样关闭 thinking。三种角色的实际模型均写入证据。
 - 恢复评测时不得更换 revision、模型或生成参数。
-- 原始 baseline、treatment、两种展示顺序的盲审、供应商调用元数据、预算、
+- 原始 baseline、treatment、两种请求顺序的盲审、供应商调用元数据、预算、
   `ScenePatch` 与候选选择证据均保留在 trial 文件中。
-- 单次盲审先按预先声明的 0.5 分差归一化；交换顺序出现“平局 + 单向胜出”时，
+- 每种顺序都把两篇正文分别送入同一绝对评分器；单篇评分时看不到对手、A/B 标签或展示位置，
+  再把两份分数映射回 baseline/treatment。单次盲审按预先声明的 0.5 分差归一化；
+  交换顺序出现“平局 + 单向胜出”时，
   将两个映射到 treatment 方向的实际分差取平均，并再次应用同一 0.5 门槛。
   只有 treatment 与 baseline 各胜一次才记为顺序反转和 `uncertain`。
 - `summary.json` 只聚合原始 trial，不覆盖原始证据。

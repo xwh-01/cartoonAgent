@@ -30,6 +30,7 @@ from novelforge.orchestrator.engine import NovelForgeEngine
 CASES_DIR = Path(__file__).parent / "live_cases"
 RESULTS_DIR = Path(__file__).parent / "live_results"
 BASELINE_MODEL = "deepseek-v4-flash"
+JUDGE_PROTOCOL = "swapped_order_v4_isolated_absolute_scores"
 
 
 class LiveCase(BaseModel):
@@ -70,6 +71,14 @@ class JudgeDecision(BaseModel):
     reported_winner: Literal["A", "B", "TIE"] | None = None
     scores: dict[str, CandidateScore]
     hard_failures: dict[str, list[str]] = Field(default_factory=dict)
+    reason: str
+
+
+class CandidateAssessment(BaseModel):
+    """Absolute blind assessment without a rival or position label."""
+
+    scores: CandidateScore
+    hard_failures: list[str] = Field(default_factory=list)
     reason: str
 
 
@@ -155,6 +164,7 @@ def _run_metadata(config: AppConfig, git_revision: str) -> dict[str, Any]:
             "baseline_model": BASELINE_MODEL,
             "judge_model": BASELINE_MODEL,
             "thinking_enabled": False,
+            "judge_protocol": JUDGE_PROTOCOL,
         },
         "generation": config.generation.model_dump(mode="json"),
     }
@@ -218,8 +228,7 @@ def _judge_prompt(
     case: LiveCase,
     outline: dict[str, Any],
     contract: dict[str, Any],
-    candidate_a: str,
-    candidate_b: str,
+    candidate: str,
 ) -> str:
     rubric = case.rubric or [
         "章节目标和冲突是否在场景中真正发生，而不是只被概述",
@@ -229,7 +238,7 @@ def _judge_prompt(
         "语言是否具体、克制、自然，少套话和空泛心理总结",
     ]
     return (
-        "你是独立小说评审。A/B 的来源已隐藏，不得猜测生成方式。"
+        "你是独立小说评审。候选正文的来源已隐藏，不得猜测生成方式。"
         "章节约束是唯一的硬约束来源：必须逐条以其 must_happen 和 must_not_happen 为准。"
         "must_happen 未发生才是失败；must_not_happen 被写出才是失败，未写出禁止事项绝不能判为失败。"
         "判定 must_not_happen 失败必须引用正文中已经完成的禁止行动或结果。除非禁项明确禁止，"
@@ -239,36 +248,33 @@ def _judge_prompt(
         "不是选择；只有文本明确选定并承诺某一行动或结果才是失败。不得把角色提出方案、服从命令"
         "或尚未实行的思考升级为擅自行动，除非禁项明确禁止这些行为。"
         "不得把前提、评分细则或自己的叙事偏好升级为与章节约束矛盾的硬失败。"
-        "先检查硬约束，再分别依据每篇自己的文本证据独立评分。候选 A/B 的排列顺序是随机的，"
-        "绝不能给先出现者、A 标签或更长篇幅默认加分。先在内部计算两份平均分，再选择赢家；"
-        "平均分差小于 0.5 必须返回 TIE，winner 必须与输出分数一致。"
+        "先检查硬约束，再只依据这一篇正文自己的文本证据做绝对评分。你看不到对手、A/B 标签"
+        "或它在比较中的位置；不得根据篇幅、可能的生成方式或未提供的参照文本调整分数。"
         "严格输出 JSON，格式为："
-        '{"winner":"A|B|TIE","scores":{"A":{"plot_progression":0-10,'
-        '"character_fidelity":0-10,"continuity":0-10,"scene_quality":0-10,'
-        '"prose_quality":0-10},"B":{同样字段}},'
-        '"hard_failures":{"A":[],"B":[]},"reason":"简洁且引用具体文本证据"}。\n'
+        '{"scores":{"plot_progression":0-10,"character_fidelity":0-10,'
+        '"continuity":0-10,"scene_quality":0-10,"prose_quality":0-10},'
+        '"hard_failures":[],"reason":"简洁且引用具体文本证据"}。\n'
         f"故事前提：{case.premise}\n"
         f"章节大纲：{json.dumps(outline, ensure_ascii=False)}\n"
         f"章节约束：{json.dumps(contract, ensure_ascii=False)}\n"
         f"评分细则：{json.dumps(rubric, ensure_ascii=False)}\n\n"
-        f"候选 A：\n{candidate_a}\n\n候选 B：\n{candidate_b}"
+        f"候选正文：\n{candidate}"
     )
 
 
-def _judge(
+def _judge_candidate(
     llm: LLMClient,
     case: LiveCase,
     outline: dict[str, Any],
     contract: dict[str, Any],
-    candidate_a: str,
-    candidate_b: str,
-) -> tuple[JudgeDecision, list[LLMResponse]]:
-    prompt = _judge_prompt(case, outline, contract, candidate_a, candidate_b)
+    candidate: str,
+) -> tuple[CandidateAssessment, list[LLMResponse]]:
+    prompt = _judge_prompt(case, outline, contract, candidate)
     response = llm.chat_completion_result(
         [
             {
                 "role": "system",
-                "content": "只做无位置偏好的盲评并输出合法 JSON；赢家必须由两篇各自的分项总分导出。",
+                "content": "只对这一篇匿名正文做绝对盲评并输出合法 JSON。",
             },
             {"role": "user", "content": prompt},
         ],
@@ -280,12 +286,9 @@ def _judge(
     last_error: Exception | None = None
     for _ in range(2):
         try:
-            return (
-                _normalize_judge_decision(
-                    JudgeDecision.model_validate(extract_json(last_response.content))
-                ),
-                responses,
-            )
+            return CandidateAssessment.model_validate(
+                extract_json(last_response.content)
+            ), responses
         except Exception as exc:
             last_error = exc
         repair = llm.chat_completion_result(
@@ -297,10 +300,10 @@ def _judge(
                 {
                     "role": "user",
                     "content": (
-                        "将以下盲评结果修复为符合 JSON Schema 的对象。保留原有的赢家、分数、"
-                        "硬约束失败项和理由；不得重新评判候选文本或添加新事实。\n"
+                        "将以下单篇盲评结果修复为符合 JSON Schema 的对象。保留原有分数、"
+                        "硬约束失败项和理由；不得重新评判正文或添加新事实。\n"
                         f"解析错误：{last_error}\n"
-                        f"JSON Schema：{json.dumps(JudgeDecision.model_json_schema(), ensure_ascii=False)}\n"
+                        f"JSON Schema：{json.dumps(CandidateAssessment.model_json_schema(), ensure_ascii=False)}\n"
                         f"待修复结果：{last_response.content}"
                     ),
                 },
@@ -311,16 +314,45 @@ def _judge(
         responses.append(repair)
         last_response = repair
     try:
-        return (
-            _normalize_judge_decision(
-                JudgeDecision.model_validate(extract_json(last_response.content))
-            ),
-            responses,
-        )
+        return CandidateAssessment.model_validate(
+            extract_json(last_response.content)
+        ), responses
     except Exception:
         if last_error is not None:
             raise last_error
         raise
+
+
+def _judge(
+    llm: LLMClient,
+    case: LiveCase,
+    outline: dict[str, Any],
+    contract: dict[str, Any],
+    candidate_a: str,
+    candidate_b: str,
+) -> tuple[JudgeDecision, list[LLMResponse]]:
+    """Assess candidates in isolation, then derive an auditable pair result.
+
+    Swapped runs still reverse request order, but neither assessment sees its
+    rival or an A/B label. Order consistency therefore measures provider
+    stability instead of first-position preference.
+    """
+    assessment_a, calls_a = _judge_candidate(
+        llm, case, outline, contract, candidate_a
+    )
+    assessment_b, calls_b = _judge_candidate(
+        llm, case, outline, contract, candidate_b
+    )
+    decision = JudgeDecision(
+        winner="TIE",
+        scores={"A": assessment_a.scores, "B": assessment_b.scores},
+        hard_failures={
+            "A": list(assessment_a.hard_failures),
+            "B": list(assessment_b.hard_failures),
+        },
+        reason=f"A: {assessment_a.reason} B: {assessment_b.reason}",
+    )
+    return _normalize_judge_decision(decision), [*calls_a, *calls_b]
 
 
 def _normalize_judge_decision(decision: JudgeDecision) -> JudgeDecision:
@@ -859,7 +891,7 @@ def recompute_saved_summary(output_dir: Path) -> Path:
     report = {
         **original,
         "recomputed_at": datetime.now(UTC).isoformat(),
-        "aggregation_protocol": "swapped_order_v3_pooled_margin_corroborated_hard_failures",
+        "aggregation_protocol": JUDGE_PROTOCOL,
         "raw_trial_files": [path.name for path in sorted(output_dir.glob("*-*.json"))],
         "summary": summarize(
             trials,
@@ -966,6 +998,7 @@ def run_suite(
         "git_revision": git_revision,
         "worktree_clean": worktree_clean,
         "run_metadata": run_metadata,
+        "aggregation_protocol": JUDGE_PROTOCOL,
         "provider": config.llm.provider,
         "model": config.llm.model,
         "temperature": config.llm.temperature,

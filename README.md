@@ -92,7 +92,8 @@ python -m evals.live_quality --repetitions 3
 该评测目前覆盖现实悬疑、奇幻、都市情感、科幻和现实主义等 6 个案例；在同一故事、大纲
 和章节合同下比较 v0.4 的 `deepseek-v4-flash` 单次直写与当前配置模型（默认
 `deepseek-v4-pro`）的完整 NovelForge 流程，盲审固定使用 `deepseek-v4-flash`，并交换 A/B
-顺序复评。baseline、treatment 和 judge 的实际模型都会逐 trial 记录。正文、硬指标、
+请求顺序复评；每篇正文会被隔离绝对评分，评分时看不到对手或 A/B 位置。baseline、treatment
+和 judge 的实际模型都会逐 trial 记录。正文、硬指标、
 模型、请求、内部质量门禁和评审证据写入 `evals/live_results/`（本地忽略，不进入 Git）。
 `summary.json` 会汇总质量胜率、基线/流程的硬约束通过率，以及调用数、token、耗时和相对差值。
 默认每例运行 3 次；少于 3 次重复实验，或交换顺序后结论不一致时，只报告 `insufficient_evidence`，不会宣称升级成功。评测记录还会保留 v0.4 的预算消耗、候选选择和局部补丁复审证据。

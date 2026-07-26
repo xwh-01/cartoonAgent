@@ -313,25 +313,12 @@ class ChapterComposer:
                             finalized,
                         )
                         sequence = finalized
-                if callable(choose_sequence) and len(selection_pool) == 2:
-                    candidates = {
-                        self._sequence_candidate_id(item): item for item in selection_pool
-                    }
-                    if len(candidates) == 2:
-                        try:
-                            selection = choose_sequence(
-                                contract=contract,
-                                scenes=ordered_scenes,
-                                candidates=candidates,
-                                style_requirements=story.style_guide,
-                            )
-                        except GenerationBudgetExceeded:
-                            raise
-                        except Exception:
-                            selection = None
-                        if selection is not None and selection.selected_id in candidates:
-                            sequence = candidates[selection.selected_id]
-                            candidate._candidate_selections.append(selection)
+                # An independent alternate did not pass the local anchor gate,
+                # so this fallback only compares revisions derived from the
+                # same source. The bounded finalizer already enforces stricter
+                # length and anchor checks; retain it directly instead of
+                # spending another structured selection call. The independent
+                # candidate path above keeps its blind selection evidence.
             if sequence is not None and len(sequence) == len(ordered_scenes):
                 sequence_previous_end: SceneEndState | None = None
                 for scene, draft in zip(ordered_scenes, sequence, strict=True):
