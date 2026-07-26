@@ -338,8 +338,6 @@ def test_writer_blind_selects_a_complete_sequence_with_auditable_scores() -> Non
             assert prompt.startswith("scene_sequence_selection")
             return json.dumps(
                 {
-                    "scene_index": 1,
-                    "candidate_ids": ["candidate_1", "candidate_2"],
                     "selected_id": "candidate_2",
                     "reason": "动作产生的后果更具体，重复更少。",
                     "scores": {"candidate_1": 7.8, "candidate_2": 8.8},

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 
+from pydantic import BaseModel, Field
+
 from novelforge.agents.base import BaseAgent
 from novelforge.core.utils import extract_json
 from novelforge.domain import (
@@ -15,6 +17,12 @@ from novelforge.domain import (
     SceneDraft,
     SceneEndState,
 )
+
+
+class _SequenceSelectionDecision(BaseModel):
+    selected_id: str
+    reason: str
+    scores: dict[str, float] = Field(min_length=2)
 
 
 class WriterAgent(BaseAgent):
@@ -407,14 +415,14 @@ class WriterAgent(BaseAgent):
             f"STYLE_REQUIREMENTS\n{style_requirements[:800]}\n"
             f"TARGET_CHARACTERS\n{target_total}\n"
             f"CANDIDATES\n{json.dumps(payload, ensure_ascii=False)}\n"
-            f"Return scene_index={min(scene_indexes, default=1)}, "
-            f"candidate_ids={json.dumps(list(aliases), ensure_ascii=False)}, selected_id, reason, and scores."
+            f"Return selected_id as one of {json.dumps(list(aliases), ensure_ascii=False)}, "
+            "a concise reason, and 0-10 scores for both candidate IDs."
         )
         try:
             selection = self._chat_model(
                 system,
                 user,
-                SceneCandidateSelection,
+                _SequenceSelectionDecision,
                 temperature=0.1,
                 max_tokens=500,
             )
@@ -429,13 +437,12 @@ class WriterAgent(BaseAgent):
             candidate_id not in normalized_scores for candidate_id in ordered_ids
         ):
             return None
-        return selection.model_copy(
-            update={
-                "scene_index": min(scene_indexes, default=1),
-                "candidate_ids": ordered_ids,
-                "selected_id": selected_id,
-                "scores": normalized_scores,
-            }
+        return SceneCandidateSelection(
+            scene_index=min(scene_indexes, default=1),
+            candidate_ids=ordered_ids,
+            selected_id=selected_id,
+            reason=selection.reason,
+            scores=normalized_scores,
         )
 
     def finalize_scene_sequence(

@@ -115,8 +115,6 @@ class MockLLMClient(LLMClient):
             selected = candidate_ids[-1] if candidate_ids else "candidate_missing"
             return json.dumps(
                 {
-                    "scene_index": 1,
-                    "candidate_ids": candidate_ids,
                     "selected_id": selected,
                     "reason": "候选的因果推进更紧，重复更少。",
                     "scores": {
