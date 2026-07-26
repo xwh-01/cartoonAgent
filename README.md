@@ -74,7 +74,7 @@ generation:
   require_continuity_pass: true
   max_generation_calls: 16
   max_generation_tokens: 42000
-  cohesive_refinement_enabled: false
+  cohesive_refinement_enabled: true
   cohesive_candidate_search_enabled: false
   quality_search_enabled: true
   quality_search_max_scenes: 1
@@ -84,8 +84,8 @@ generation:
 ## 真实效果评测
 
 `evals/run_eval.py` 只用于快速、确定性的规则回归，不能证明真实模型写作质量。
-默认生成路径保留一次完整章节成稿和统一约束审查；双候选盲选、全章润色与定稿链均为可选实验，
-避免在没有独立质量证据时增加调用或反复改写已合格正文。
+默认生成路径保留一次完整章节成稿、一次受合同锚点约束的终稿编辑和统一约束审查；双候选盲选
+为可选实验。编辑只保留能增强冲突、主动性和场景因果的内容，不改变已知故事事实。
 需要验证实际效果时，使用真实供应商运行盲测 A/B：
 
 ```bash

@@ -237,10 +237,10 @@ class ChapterComposer:
                 and contract.must_happen
                 and not independent_search_complete
             ):
-                refine_sequence = getattr(self.writer, "refine_scene_sequence", None)
-                if callable(refine_sequence):
+                finalize_sequence = getattr(self.writer, "finalize_scene_sequence", None)
+                if callable(finalize_sequence):
                     try:
-                        refined = refine_sequence(
+                        finalized = finalize_sequence(
                             contract=contract,
                             scenes=ordered_scenes,
                             drafts=sequence,
@@ -249,59 +249,9 @@ class ChapterComposer:
                     except GenerationBudgetExceeded:
                         raise
                     except Exception:
-                        refined = None
-                    if refined is not None and len(refined) == len(ordered_scenes):
-                        selection_pool = self._distinct_sequence_pair(sequence, refined)
-                        sequence = refined
-                    else:
-                        expand_short_sequence = getattr(
-                            self.writer,
-                            "expand_short_scene_sequence",
-                            None,
-                        )
-                        if callable(expand_short_sequence):
-                            try:
-                                expanded = expand_short_sequence(
-                                    contract=contract,
-                                    scenes=ordered_scenes,
-                                    drafts=sequence,
-                                    style_requirements=story.style_guide,
-                                )
-                            except GenerationBudgetExceeded:
-                                raise
-                            except Exception:
-                                expanded = None
-                            if expanded is not None and len(expanded) == len(ordered_scenes):
-                                selection_pool = self._distinct_sequence_pair(sequence, expanded)
-                                sequence = expanded
-                finalize_sequence = getattr(self.writer, "finalize_scene_sequence", None)
-                if callable(finalize_sequence):
-                    finalize_source = (
-                        selection_pool[0] if len(selection_pool) == 2 else sequence
-                    )
-                    try:
-                        finalized = finalize_sequence(
-                            contract=contract,
-                            scenes=ordered_scenes,
-                            drafts=finalize_source,
-                            style_requirements=story.style_guide,
-                        )
-                    except GenerationBudgetExceeded:
-                        raise
-                    except Exception:
                         finalized = None
                     if finalized is not None and len(finalized) == len(ordered_scenes):
-                        selection_pool = self._distinct_sequence_pair(
-                            finalize_source,
-                            finalized,
-                        )
                         sequence = finalized
-                # An independent alternate did not pass the local anchor gate,
-                # so this fallback only compares revisions derived from the
-                # same source. The bounded finalizer already enforces stricter
-                # length and anchor checks; retain it directly instead of
-                # spending another structured selection call. The independent
-                # candidate path above keeps its blind selection evidence.
             if sequence is not None and len(sequence) == len(ordered_scenes):
                 sequence_previous_end: SceneEndState | None = None
                 for scene, draft in zip(ordered_scenes, sequence, strict=True):
