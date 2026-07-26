@@ -606,6 +606,19 @@ class CandidateEvaluator:
             ):
                 continue
             if (
+                not evidence.passed
+                and check.rule_passed is None
+                and callable(
+                    supports_violation := getattr(
+                        self.contracts,
+                        "semantic_evidence_supports_violation",
+                        None,
+                    )
+                )
+                and not supports_violation(check, evidence.evidence)
+            ):
+                continue
+            if (
                 check.constraint_type
                 in {"must_not_happen", "knowledge_boundary", "knowledge_acquisition"}
                 and check.rule_passed is False

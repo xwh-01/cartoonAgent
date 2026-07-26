@@ -339,7 +339,7 @@ class WriterAgent(BaseAgent):
         contents = self._parse_scene_sequence(raw, ordered)
         if contents is None or not self._obligation_anchors_preserved(ordered, contents):
             return None
-        minimum_length = max(1, int(target_total * 0.85))
+        minimum_length = max(1, target_total)
         if self._sequence_character_count(contents) < minimum_length:
             expanded = self._expand_short_scene_sequence(
                 contract=contract,
@@ -429,7 +429,7 @@ class WriterAgent(BaseAgent):
             return None
         contents = [draft.content for draft in drafts]
         target_total = sum(max(1, scene.target_length) for scene in ordered)
-        minimum_length = max(1, int(target_total * 0.85))
+        minimum_length = max(1, target_total)
         if self._sequence_character_count(contents) >= minimum_length:
             return None
         expanded = self._expand_short_scene_sequence(

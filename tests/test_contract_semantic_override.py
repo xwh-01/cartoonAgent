@@ -183,6 +183,41 @@ def test_forbidden_direct_dialogue_detects_an_actual_channel_exchange() -> None:
     assert "魏星" in check.evidence
 
 
+def test_forbidden_direct_dialogue_ignores_other_people_discussing_the_subject() -> None:
+    contract = ChapterContract(
+        chapter_index=1,
+        must_not_happen=["弟弟在本章内返回基地或与阿洛直接通话"],
+    )
+
+    check = ChapterContractValidator().validate_fast(
+        "魏衡的通讯频道接通了。他对阿洛说：‘你弟弟还在外勤舱，先等他回来。’",
+        contract,
+    )[0]
+
+    assert check.passed is True
+    assert str(check.status) == "passed"
+
+
+def test_absence_statement_cannot_create_a_forbidden_knowledge_violation() -> None:
+    validator = ChapterContractValidator()
+    check = ConstraintCheck(
+        constraint_type="knowledge_boundary",
+        requirement="阿洛 不应知道: 篡改者身份或动机",
+        passed=False,
+        status="review_required",
+        rule_passed=None,
+    )
+
+    assert validator.semantic_evidence_supports_violation(
+        check,
+        "无篡改者身份或动机信息。",
+    ) is False
+    assert validator.semantic_evidence_supports_violation(
+        check,
+        "阿洛确认魏衡就是篡改阀门的人，因为他要报复基地。",
+    ) is True
+
+
 def test_forbidden_final_choice_detects_an_explicit_committed_outcome() -> None:
     contract = ChapterContract(
         chapter_index=1,

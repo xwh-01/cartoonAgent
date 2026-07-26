@@ -377,6 +377,53 @@ class ChapterContractValidator:
         )
         return matched
 
+    def semantic_evidence_supports_violation(
+        self,
+        check: ConstraintCheck,
+        evidence: str,
+    ) -> bool:
+        """Require affirmative knowledge evidence before creating a violation.
+
+        A reviewer response such as “无篡改者身份或动机信息” is evidence that
+        a forbidden-knowledge boundary is preserved, not evidence for failing
+        it. Keep deterministic uncertainty non-blocking unless the cited span
+        names the character, uses an acquisition/knowledge assertion, and
+        actually overlaps the protected information.
+        """
+        if check.constraint_type != "knowledge_boundary" or "不应知道:" not in check.requirement:
+            return True
+        cited = evidence.strip()
+        normalized = self._normalize(cited)
+        absence_markers = (
+            "无相关信息",
+            "无篡改者",
+            "没有揭示",
+            "没有提及",
+            "未揭示",
+            "未说明",
+            "不知道",
+            "不清楚",
+            "并不知",
+            "未知",
+        )
+        if not cited or any(self._normalize(marker) in normalized for marker in absence_markers):
+            return False
+        character, information = check.requirement.split("不应知道:", 1)
+        character = character.strip()
+        information = information.strip()
+        if self._normalize(character) not in normalized:
+            return False
+        if not any(verb in cited for verb in (*self._KNOWLEDGE_VERBS, *self._ACQUISITION_VERBS)):
+            return False
+        matched, _, _ = self._matches(cited, information, minimum_coverage=0.35)
+        if matched:
+            return True
+        return (
+            "篡改者" in information
+            and "篡改" in cited
+            and any(marker in cited for marker in ("就是", "身份", "因为", "为了", "动机"))
+        )
+
     def _append_check(
         self,
         checks: list[ConstraintCheck],
@@ -763,7 +810,6 @@ class ChapterContractValidator:
         if direct_dialogue:
             subject = direct_dialogue.group("subject").strip()
             other = direct_dialogue.group("other").strip()
-            actual_markers = ("按下", "接通", "声音传来", "回答", "回应", "说道", "说：", "说\"")
             channel_markers = ("频道", "通话", "呼叫", "通讯", "对讲")
             suspended_markers = ("想", "准备", "打算", "没有", "未", "不能", "不准", "尚未")
             for index, paragraph in enumerate(self._paragraphs(content), 1):
@@ -771,7 +817,17 @@ class ChapterContractValidator:
                     continue
                 if not any(marker in paragraph for marker in channel_markers):
                     continue
-                if not any(marker in paragraph for marker in actual_markers):
+                subject_pattern = re.compile(
+                    rf"{re.escape(subject)}.{{0,12}}"
+                    r"(?:的声音传来|回答|回应|说道|说：|说“|开口)"
+                )
+                reverse_pattern = re.compile(
+                    rf"(?:听见|传来).{{0,8}}{re.escape(subject)}.{{0,4}}(?:的)?声音"
+                )
+                if not (
+                    subject_pattern.search(paragraph)
+                    or reverse_pattern.search(paragraph)
+                ):
                     continue
                 normalized = self._normalize(paragraph)
                 if any(

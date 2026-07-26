@@ -14,12 +14,16 @@ from novelforge.domain import (
     CheckStatus,
     ConstraintCheck,
     ContinuityAuditReport,
+    ContractExecutionPlan,
+    ContractReviewEvidence,
     GenerationDecision,
     QualityReviewReport,
     QualityScores,
     RevisionIssue,
+    SceneObligation,
     UnifiedReviewBundle,
 )
+from novelforge.validation.contract import ChapterContractValidator
 
 
 class Composer:
@@ -108,6 +112,54 @@ def test_pipeline_marks_unrepairable_candidate_rejected(planned_story) -> None:
     assert outcome.final_assessment.decision is GenerationDecision.REJECT
     assert "repair:empty_or_unchanged" in outcome.final_assessment.reasons
     assert planned_story.manuscript.chapters == {}
+
+
+def test_unified_absence_evidence_cannot_fail_a_forbidden_knowledge_boundary() -> None:
+    validator = ChapterContractValidator()
+    requirement = "阿洛 不应知道: 篡改者身份或动机"
+    check = validator.validate_fast(
+        "阿洛只看见阀门上的钳痕，不知道是谁动了手脚。",
+        ChapterContract(
+            chapter_index=1,
+            knowledge_boundaries={"阿洛": {"不应知道": ["篡改者身份或动机"]}},
+        ),
+    )[0]
+    plan = ContractExecutionPlan(
+        chapter_index=1,
+        obligations=[
+            SceneObligation(
+                id="knowledge-boundary",
+                constraint_type="knowledge_boundary",
+                requirement=requirement,
+                scene_index=1,
+                severity="critical",
+                mode="must_preserve_boundary",
+            )
+        ],
+    )
+    evaluator = CandidateEvaluator(
+        contracts=validator,
+        continuity=Continuity(),
+        critic=Critic(),
+        policy=GenerationPolicy(),
+    )
+
+    evaluator._apply_contract_evidence(
+        [check],
+        plan,
+        (
+            ContractReviewEvidence(
+                obligation_id="knowledge-boundary",
+                passed=False,
+                confidence=0.95,
+                evidence="无篡改者身份或动机信息。",
+                paragraph_range="paragraph 1",
+            ),
+        ),
+    )
+
+    assert check.status is CheckStatus.REVIEW_REQUIRED
+    assert check.semantic_passed is None
 
 
 class TargetedComposer:
